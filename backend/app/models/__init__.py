@@ -1,0 +1,7 @@
+"""Models package — Option B: domain-named modules re-exported from __init__.py"""
+from app.models.base import Base
+from app.models.dataset import Dataset, Field
+from app.models.metric import Metric
+from app.models.relationship import Relationship, AuditLog
+
+__all__ = ["Base", "Dataset", "Field", "Metric", "Relationship", "AuditLog"]

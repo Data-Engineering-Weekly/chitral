@@ -1,0 +1,242 @@
+"""
+Unit tests for SnowflakeProfiler.
+
+All Snowflake connections are mocked — no real Snowflake instance required.
+"""
+from __future__ import annotations
+
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from app.connectors.snowflake.profiler import (
+    ColumnProfile,
+    SnowflakeProfiler,
+    TableProfile,
+    _CATEGORICAL_MAX_DISTINCT,
+)
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+def make_config():
+    cfg = MagicMock()
+    cfg.account = "test-account"
+    cfg.user = "user"
+    cfg.password = "pass"
+    cfg.warehouse = "WH"
+    cfg.role = None
+    cfg.database = None
+    return cfg
+
+
+def make_profiler(mock_conn=None):
+    profiler = SnowflakeProfiler(make_config())
+    if mock_conn:
+        profiler._get_connection = MagicMock(return_value=mock_conn)
+    return profiler
+
+
+def make_conn(side_effects: list):
+    """
+    Build a mock Snowflake connection whose cursor().fetchall() returns
+    values from side_effects in order (one per _execute call).
+    """
+    conn = MagicMock()
+    cursor = MagicMock()
+    conn.cursor.return_value = cursor
+    cursor.fetchall.side_effect = side_effects
+    return conn
+
+
+# ---------------------------------------------------------------------------
+# Tests: row count & cardinality
+# ---------------------------------------------------------------------------
+
+class TestProfileTableBasics:
+
+    def test_total_rows_computed_correctly(self):
+        """COUNT(*) result is stored in TableProfile.total_rows."""
+        conn = make_conn([
+            [(10_000,)],                        # SELECT COUNT(*)
+            [("COL_A", "VARCHAR")],             # INFORMATION_SCHEMA.COLUMNS
+            # universal aggregates for COL_A
+            [(50, 200)],                        # null_count=50, distinct_count=200
+            # top-20 categories (distinct <= 500)
+            [("foo", 80), ("bar", 70)],
+        ])
+        profiler = make_profiler(conn)
+        profile = profiler.profile_table("DB", "SCH", "TBL")
+        assert profile.total_rows == 10_000
+
+    def test_cardinality_ratio_computed(self):
+        """cardinality_ratio = distinct_count / total_rows."""
+        conn = make_conn([
+            [(1_000,)],                         # COUNT(*)
+            [("STATUS", "VARCHAR")],            # columns
+            [(0, 5)],                           # null=0, distinct=5
+            [("active", 900), ("inactive", 100)],
+        ])
+        profiler = make_profiler(conn)
+        profile = profiler.profile_table("DB", "SCH", "TBL")
+        col = profile.columns[0]
+        assert col.distinct_count == 5
+        assert col.cardinality_ratio == pytest.approx(5 / 1_000)
+
+    def test_null_rate_computed(self):
+        """null_rate = null_count / total_rows."""
+        conn = make_conn([
+            [(1_000,)],
+            [("EMAIL", "VARCHAR")],
+            [(400, 950)],                       # 400 nulls, 950 distinct
+            # high cardinality → no top-category query
+        ])
+        profiler = make_profiler(conn)
+        profile = profiler.profile_table("DB", "SCH", "TBL")
+        col = profile.columns[0]
+        assert col.null_rate == pytest.approx(400 / 1_000)
+        assert col.null_count == 400
+
+    def test_empty_table_all_stats_none(self):
+        """When total_rows == 0, numeric stats are None and rates are 0."""
+        conn = make_conn([
+            [(0,)],                             # COUNT(*) = 0
+            [("AMOUNT", "INTEGER")],            # columns
+            # no further queries issued for empty table
+        ])
+        profiler = make_profiler(conn)
+        profile = profiler.profile_table("DB", "SCH", "TBL")
+        assert profile.total_rows == 0
+        col = profile.columns[0]
+        assert col.null_rate == 0.0
+        assert col.cardinality_ratio == 0.0
+        assert col.min_value is None
+        assert col.max_value is None
+
+
+# ---------------------------------------------------------------------------
+# Tests: numerical columns
+# ---------------------------------------------------------------------------
+
+class TestNumericalProfiling:
+
+    def _make_numerical_conn(self, lb_type: str):
+        return make_conn([
+            [(10_000,)],
+            [("PRICE", lb_type)],
+            [(0, 9_800)],                       # universal aggregates
+            # no top-category (high cardinality)
+            [(0.99, 9_999.99, 49.5, 30.2)],     # min, max, avg, stddev
+        ])
+
+    @pytest.mark.parametrize("lb_type", ["INTEGER", "BIGINT", "FLOAT", "DECIMAL", "NUMBER"])
+    def test_numerical_types_get_min_max(self, lb_type):
+        conn = self._make_numerical_conn(lb_type)
+        profiler = make_profiler(conn)
+        profile = profiler.profile_table("DB", "SCH", "TBL",
+                                         column_types={"PRICE": lb_type})
+        col = profile.columns[0]
+        assert col.min_value == pytest.approx(0.99)
+        assert col.max_value == pytest.approx(9_999.99)
+        assert col.mean_value == pytest.approx(49.5)
+        assert col.stddev_value == pytest.approx(30.2)
+
+    def test_numerical_with_null_stddev(self):
+        """STDDEV can be None for single-row tables — handled gracefully."""
+        conn = make_conn([
+            [(1,)],
+            [("AGE", "INTEGER")],
+            [(0, 1)],
+            [(25, 25, 25.0, None)],             # stddev=None for single row
+        ])
+        profiler = make_profiler(conn)
+        profile = profiler.profile_table("DB", "SCH", "TBL",
+                                         column_types={"AGE": "INTEGER"})
+        col = profile.columns[0]
+        assert col.stddev_value is None
+
+
+# ---------------------------------------------------------------------------
+# Tests: datetime columns
+# ---------------------------------------------------------------------------
+
+class TestDatetimeProfiling:
+
+    @pytest.mark.parametrize("lb_type", ["DATE", "TIMESTAMP", "DATETIME"])
+    def test_datetime_min_max_populated(self, lb_type):
+        conn = make_conn([
+            [(5_000,)],
+            [("CREATED_AT", lb_type)],
+            [(0, 4_990)],                       # universal aggregates
+            [("2020-01-01", "2024-12-31")],     # min_dt, max_dt
+        ])
+        profiler = make_profiler(conn)
+        profile = profiler.profile_table("DB", "SCH", "TBL",
+                                         column_types={"CREATED_AT": lb_type})
+        col = profile.columns[0]
+        assert col.min_datetime == "2020-01-01"
+        assert col.max_datetime == "2024-12-31"
+        assert col.min_value is None            # numerical fields not set
+
+
+# ---------------------------------------------------------------------------
+# Tests: categorical (low-cardinality VARCHAR)
+# ---------------------------------------------------------------------------
+
+class TestCategoricalProfiling:
+
+    def test_low_cardinality_fetches_top_categories(self):
+        """distinct_count <= 500 → top categories fetched."""
+        conn = make_conn([
+            [(50_000,)],
+            [("STATUS", "VARCHAR")],
+            [(0, 3)],                           # 3 distinct values
+            [("active", 40_000), ("inactive", 9_000), ("pending", 1_000)],
+        ])
+        profiler = make_profiler(conn)
+        profile = profiler.profile_table("DB", "SCH", "TBL")
+        col = profile.columns[0]
+        assert col.top_categories == ["active", "inactive", "pending"]
+        assert col.top_category_freqs[0] == pytest.approx(40_000 / 50_000)
+
+    def test_high_cardinality_no_top_category_query(self):
+        """distinct_count > 500 → top-category query is NOT issued."""
+        conn = make_conn([
+            [(100_000,)],
+            [("EMAIL", "VARCHAR")],
+            [(0, 99_000)],                      # high cardinality; no 4th call
+        ])
+        profiler = make_profiler(conn)
+        profile = profiler.profile_table("DB", "SCH", "TBL")
+        col = profile.columns[0]
+        assert col.top_categories == []
+        assert col.top_category_freqs == []
+        # Ensure only 3 execute calls: COUNT(*), COLUMNS, universal aggregates
+        assert conn.cursor().fetchall.call_count == 3
+
+
+# ---------------------------------------------------------------------------
+# Tests: error handling
+# ---------------------------------------------------------------------------
+
+class TestProfilerErrors:
+
+    def test_connector_error_raised_on_failure(self):
+        """Raw Snowflake exceptions are wrapped in ConnectorError."""
+        from app.connectors.base import ConnectorError
+        conn = make_conn([
+            RuntimeError("connection lost"),    # first _execute raises
+        ])
+        conn.cursor().fetchall.side_effect = RuntimeError("connection lost")
+        profiler = make_profiler(conn)
+        with pytest.raises(ConnectorError):
+            profiler.profile_table("DB", "SCH", "TBL")
+
+    def test_profile_tables_calls_profile_table_per_table(self):
+        """profile_tables() calls profile_table() for each table name."""
+        profiler = SnowflakeProfiler(make_config())
+        profiler.profile_table = MagicMock(return_value=MagicMock(spec=TableProfile))
+        profiler.profile_tables("DB", "SCH", ["T1", "T2", "T3"])
+        assert profiler.profile_table.call_count == 3

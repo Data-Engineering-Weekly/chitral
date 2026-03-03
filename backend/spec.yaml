@@ -1,0 +1,224 @@
+nodes:
+- id: users
+  type: dataset
+  position:
+    x: 76.48389485691956
+    y: 126.5114258742932
+  data:
+    label: dim_users
+    health: 40
+    columns:
+    - name: user_id
+      type: uuid
+      isKey: true
+    - name: email
+      type: varchar
+    - name: country
+      type: varchar
+    - name: signed_up_at
+      type: timestamp
+  measured:
+    width: 240
+    height: 251
+  selected: false
+  dragging: false
+  hidden: false
+- id: orders
+  type: dataset
+  position:
+    x: 952.4484808870593
+    y: 179.58548871318723
+  data:
+    label: fct_orders
+    health: 50
+    columns:
+    - name: order_id
+      type: uuid
+      isKey: true
+    - name: user_id
+      type: uuid
+    - name: amount
+      type: decimal(10,2)
+    - name: order_date
+      type: timestamp
+    - name: status
+      type: varchar
+  measured:
+    width: 240
+    height: 283
+  selected: false
+  dragging: false
+  hidden: false
+- id: events
+  type: dataset
+  position:
+    x: 143.5
+    y: 359
+  data:
+    label: raw_page_views
+    health: 50
+    columns:
+    - name: event_id
+      type: uuid
+      isKey: true
+    - name: session_id
+      type: uuid
+    - name: user_id
+      type: uuid
+    - name: url
+      type: varchar
+    - name: ts
+      type: timestamp
+  measured:
+    width: 240
+    height: 283
+  selected: false
+  dragging: false
+  hidden: false
+- id: metric_gmv
+  type: metric
+  position:
+    x: 633.225942347034
+    y: -126.75092251154743
+  data:
+    label: Gross Merchandise Value
+    logic: SUM(amount)
+  measured:
+    width: 229
+    height: 44
+  selected: false
+  dragging: false
+  hidden: false
+- id: metric_dau
+  type: metric
+  position:
+    x: 692
+    y: 367
+  data:
+    label: Daily Active Users
+    logic: COUNT(DISTINCT user_id)
+  measured:
+    width: 184
+    height: 44
+  selected: false
+  dragging: false
+  hidden: false
+- id: dataset-1770305723532
+  type: dataset
+  position:
+    x: 279.02360152840714
+    y: -108.85865884990257
+  data:
+    label: dim_products
+    columns:
+    - name: id
+      type: UUID
+      isKey: true
+    - name: product_name
+      type: VARCHAR
+      isKey: false
+    health: 20
+    type: dimension
+    description: Product catalog dimension
+    owner: data-team
+  measured:
+    width: 240
+    height: 187
+  selected: false
+  dragging: false
+  hidden: false
+- id: dataset-1770336035499
+  type: dataset
+  position:
+    x: 705.7926013274173
+    y: 465.7779499369162
+  data:
+    label: dim_customersim_customers
+    columns:
+    - name: id
+      type: UUID
+      isKey: true
+    - name: ''
+      type: VARCHAR
+      isKey: false
+    health: 20
+    type: dimension
+    description: ''
+    owner: ''
+  measured:
+    width: 293
+    height: 184
+  selected: false
+  dragging: false
+  hidden: false
+- id: dataset-1770336354077
+  type: dataset
+  position:
+    x: -141.7859658530018
+    y: -163.48773942019272
+  data:
+    label: dim_users
+    columns:
+    - name: id
+      type: UUID
+      isKey: true
+    - name: name
+      type: VARCHAR
+      isKey: false
+    health: 20
+    type: dimension
+    description: about the dimension users
+    owner: data-team
+  measured:
+    width: 240
+    height: 187
+  selected: true
+  dragging: false
+  hidden: false
+edges:
+- id: e-users-orders
+  source: users
+  target: orders
+  sourceHandle: col-user_id-source
+  targetHandle: col-user_id-target
+- id: e-orders-gmv
+  source: orders
+  target: metric_gmv
+  style:
+    stroke: '#a855f7'
+  markerEnd:
+    type: ArrowClosed
+    color: '#a855f7'
+- id: e-users-events
+  source: users
+  target: events
+- id: e-events-dau
+  source: events
+  target: metric_dau
+  style:
+    stroke: '#a855f7'
+  markerEnd:
+    type: ArrowClosed
+    color: '#a855f7'
+- animated: true
+  style:
+    stroke: '#71717a'
+    strokeWidth: 1.5
+  type: smoothstep
+  markerEnd:
+    type: arrowclosed
+    color: '#71717a'
+  source: dataset-1770336354077
+  target: dataset-1770305723532
+  id: xy-edge__dataset-1770336354077-dataset-1770305723532
+- animated: true
+  style:
+    stroke: '#71717a'
+    strokeWidth: 1.5
+  type: smoothstep
+  markerEnd:
+    type: arrowclosed
+    color: '#71717a'
+  source: dataset-1770305723532
+  target: orders
+  id: xy-edge__dataset-1770305723532-orders

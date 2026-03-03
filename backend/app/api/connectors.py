@@ -1,0 +1,288 @@
+"""
+Connector API routes — /api/connectors/snowflake/*
+
+Endpoints (all POST):
+  /test              — verify credentials, return accessible databases
+  /introspect        — list tables in a database.schema
+  /infer-relationships — preview JOIN-inferred relationships
+  /import            — import selected tables + edges into SynthLayer
+
+Security: credentials exist only in request body and in-memory during handler.
+They are never logged or persisted.
+"""
+from __future__ import annotations
+
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from app.connectors.base import ConnectorError
+from app.connectors.snowflake.client import SnowflakeConfig, SnowflakeConnector
+from app.connectors.snowflake.inferrer import SnowflakeRelationshipInferrer
+from app.connectors.snowflake.transformer import SnowflakeTransformer
+from app.core.database import get_db
+from app.crud import crud
+from app.schemas import DatasetCreate, RelationshipCreate
+from app.schemas.connector import (
+    ImportRequest,
+    ImportResponse,
+    InferRelationshipsRequest,
+    InferRelationshipsResponse,
+    InferredRelationshipSchema,
+    IntrospectRequest,
+    SnowflakeCredentials,
+    SnowflakeTestResponse,
+    TableInfoSchema,
+)
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/connectors", tags=["connectors"])
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _make_config(creds: SnowflakeCredentials) -> SnowflakeConfig:
+    return SnowflakeConfig(
+        account=creds.account,
+        user=creds.user,
+        password=creds.password,
+        warehouse=creds.warehouse,
+        role=creds.role,
+        database=creds.database,
+    )
+
+
+# ---------------------------------------------------------------------------
+# POST /api/connectors/snowflake/test
+# ---------------------------------------------------------------------------
+
+@router.post("/snowflake/test", response_model=SnowflakeTestResponse)
+async def test_snowflake_connection(credentials: SnowflakeCredentials) -> SnowflakeTestResponse:
+    """
+    Verify Snowflake credentials and return accessible databases.
+    Returns 200 with success=false on credential failure (so the UI
+    can show the error inline rather than catching an HTTP 500).
+    """
+    config = _make_config(credentials)
+    connector = SnowflakeConnector(config)
+    try:
+        connector.test_connection()
+        databases = connector.list_databases()
+        return SnowflakeTestResponse(
+            success=True,
+            message="Connected successfully",
+            databases=databases,
+        )
+    except ConnectorError as exc:
+        return SnowflakeTestResponse(success=False, message=exc.user_message)
+    except Exception as exc:
+        logger.error("Unexpected error during Snowflake test: %s", exc, exc_info=True)
+        return SnowflakeTestResponse(success=False, message="An unexpected error occurred.")
+
+
+# ---------------------------------------------------------------------------
+# POST /api/connectors/snowflake/introspect
+# ---------------------------------------------------------------------------
+
+@router.post("/snowflake/introspect", response_model=list[TableInfoSchema])
+async def introspect_snowflake(body: IntrospectRequest) -> list[TableInfoSchema]:
+    """List all base tables in the given database.schema."""
+    config = _make_config(body.credentials)
+    connector = SnowflakeConnector(config)
+    try:
+        tables = connector.list_tables(body.database, body.schema_name)
+        return [
+            TableInfoSchema(
+                name=t.name,
+                schema_name=t.schema,
+                database=t.database,
+                row_count=t.row_count,
+                comment=t.comment,
+            )
+            for t in tables
+        ]
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+    except Exception as exc:
+        logger.error("Error during Snowflake introspection: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Schema introspection failed.") from exc
+
+
+# ---------------------------------------------------------------------------
+# POST /api/connectors/snowflake/infer-relationships
+# ---------------------------------------------------------------------------
+
+@router.post("/snowflake/infer-relationships", response_model=InferRelationshipsResponse)
+async def infer_snowflake_relationships(body: InferRelationshipsRequest) -> InferRelationshipsResponse:
+    """
+    Preview JOIN-inferred relationships before committing an import.
+    Can also be called standalone from the UI before the user confirms.
+    """
+    config = _make_config(body.credentials)
+    inferrer = SnowflakeRelationshipInferrer(config)
+    try:
+        query_logs = inferrer.fetch_query_logs(
+            body.database, body.schema_name, body.lookback_days
+        )
+        relationships = inferrer.infer_relationships(
+            body.database,
+            body.schema_name,
+            body.table_names,
+            body.lookback_days,
+            body.min_confidence,
+        )
+        return InferRelationshipsResponse(
+            relationships=[
+                InferredRelationshipSchema(
+                    source_table=r.source_table,
+                    source_column=r.source_column,
+                    target_table=r.target_table,
+                    target_column=r.target_column,
+                    confidence=r.confidence,
+                    sample_query_count=r.sample_query_count,
+                )
+                for r in relationships
+            ],
+            queries_analysed=len(query_logs),
+            lookback_days=body.lookback_days,
+        )
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+    except Exception as exc:
+        logger.error("Error during relationship inference: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Relationship inference failed.") from exc
+
+
+# ---------------------------------------------------------------------------
+# POST /api/connectors/snowflake/import
+# ---------------------------------------------------------------------------
+
+@router.post("/snowflake/import", response_model=ImportResponse)
+async def import_from_snowflake(
+    body: ImportRequest,
+    db: Session = Depends(get_db),
+) -> ImportResponse:
+    """
+    Import selected Snowflake tables as SynthLayer Dataset nodes.
+    Atomically creates all datasets and inferred relationship edges in a
+    single SQLAlchemy transaction. Rolls back everything on any failure.
+
+    Idempotency: if a dataset with the same name already exists, it is
+    skipped and a warning is added to the response.
+    """
+    config = _make_config(body.credentials)
+    connector = SnowflakeConnector(config)
+    inferrer = SnowflakeRelationshipInferrer(config) if body.infer_relationships else None
+    transformer = SnowflakeTransformer()
+
+    warnings: list[str] = []
+    tables_with_fields = []
+    all_table_names: list[str] = []
+
+    # 1. Fetch schema for all selected tables
+    try:
+        for selector in body.selections:
+            for table_name in selector.tables:
+                fields = connector.describe_table(
+                    selector.database, selector.schema_name, table_name
+                )
+                # We need a basic TableInfo — list_tables gives richer info but
+                # we only have names here from the selector; construct minimal TableInfo
+                from app.connectors.base import TableInfo
+                table_info = TableInfo(
+                    name=table_name,
+                    schema=selector.schema_name,
+                    database=selector.database,
+                )
+                tables_with_fields.append((table_info, fields))
+                all_table_names.append(table_name)
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+
+    # 2. Infer relationships across all selected tables
+    inferred_rels = []
+    if inferrer and all_table_names:
+        # Use the first selector's database/schema (all tables share the same for now)
+        first = body.selections[0]
+        try:
+            inferred_rels = inferrer.infer_relationships(
+                first.database,
+                first.schema_name,
+                all_table_names,
+                body.lookback_days,
+                body.min_confidence,
+            )
+        except ConnectorError as exc:
+            warnings.append(f"Relationship inference skipped: {exc.user_message}")
+        except Exception as exc:
+            warnings.append(f"Relationship inference skipped: {exc}")
+
+    # 3. Transform to SynthLayer schemas
+    dataset_creates, rel_creates = transformer.transform_import(tables_with_fields, inferred_rels)
+
+    # 4. Atomic DB write
+    dataset_ids: list[str] = []
+    relationships_created = 0
+
+    try:
+        # Check for existing datasets (idempotency)
+        existing_names = {
+            ds.name for ds in crud.get_datasets(db, skip=0, limit=10_000)[0]
+        }
+
+        for ds_create in dataset_creates:
+            if ds_create.name in existing_names:
+                warnings.append(
+                    f"Dataset '{ds_create.name}' already exists — skipped."
+                )
+                continue
+            created = crud.create_dataset(db, ds_create, autocommit=False)
+            dataset_ids.append(created.id)
+
+        # Build a case-insensitive name→id map (Phase F).
+        # Re-query after dataset flushes so newly created datasets appear.
+        all_datasets = crud.get_datasets(db, skip=0, limit=10_000)[0]
+        name_to_id = {ds.name.upper(): ds.id for ds in all_datasets}
+
+        for rel_create in rel_creates:
+            src_id = name_to_id.get(rel_create.source_id.upper())
+            tgt_id = name_to_id.get(rel_create.target_id.upper())
+            if not src_id or not tgt_id:
+                warnings.append(
+                    f"Relationship {rel_create.source_id} → {rel_create.target_id} "
+                    "skipped: one or both datasets not found after import."
+                )
+                continue
+            # Rebuild RelationshipCreate with resolved Dataset UUIDs
+            resolved = RelationshipCreate(
+                sourceId=src_id,
+                targetId=tgt_id,
+                sourceHandle=rel_create.source_handle,
+                targetHandle=rel_create.target_handle,
+                relationshipType=rel_create.relationship_type,
+                confidence=rel_create.confidence,
+                is_inferred=rel_create.is_inferred,
+                connector_source=rel_create.connector_source,
+                source_column=rel_create.source_column,
+                target_column=rel_create.target_column,
+            )
+            crud.create_relationship(db, resolved, autocommit=False)
+            relationships_created += 1
+
+        # Single commit for the entire import — truly atomic (Phase E)
+        db.commit()
+
+    except Exception as exc:
+        db.rollback()
+        logger.error("Import transaction failed, rolled back: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Import failed. All changes have been rolled back.") from exc
+
+    return ImportResponse(
+        datasets_created=len(dataset_ids),
+        relationships_created=relationships_created,
+        dataset_ids=dataset_ids,
+        warnings=warnings,
+    )

@@ -1,0 +1,132 @@
+"""
+Abstract base classes for all data warehouse connectors.
+
+Two independent abstractions:
+- BaseConnector     — schema introspection (tables, columns)
+- BaseRelationshipInferrer — relationship discovery from query logs
+
+Keeping them separate allows mix-and-match:
+  e.g. SnowflakeConnector + SnowflakeRelationshipInferrer today,
+       BigQueryConnector   + BigQueryRelationshipInferrer tomorrow.
+"""
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+
+
+# ---------------------------------------------------------------------------
+# Shared data types
+# ---------------------------------------------------------------------------
+
+@dataclass
+class TableInfo:
+    name: str
+    schema: str
+    database: str
+    row_count: int | None = None
+    comment: str | None = None
+
+
+@dataclass
+class FieldInfo:
+    name: str
+    data_type: str          # raw warehouse type, e.g. "NUMBER(38,0)"
+    is_nullable: bool
+    is_primary_key: bool
+    comment: str | None = None
+    # NOTE: no foreign_key field — FK constraints are not used for relationship inference
+
+
+@dataclass
+class InferredRelationship:
+    source_table: str
+    source_column: str
+    target_table: str
+    target_column: str
+    confidence: float           # 0.0–1.0 based on JOIN frequency
+    sample_query_count: int     # number of distinct queries that produced this JOIN
+
+
+# ---------------------------------------------------------------------------
+# ConnectorError — wrap all warehouse errors before reaching the API layer
+# ---------------------------------------------------------------------------
+
+class ConnectorError(Exception):
+    """Raised by connector implementations for errors that should reach the user."""
+
+    def __init__(self, user_message: str, technical_detail: str = ""):
+        self.user_message = user_message
+        self.technical_detail = technical_detail
+        super().__init__(user_message)
+
+
+# ---------------------------------------------------------------------------
+# BaseConnector — schema introspection
+# ---------------------------------------------------------------------------
+
+class BaseConnector(ABC):
+    """Read-only schema introspection. Never executes user queries."""
+
+    @abstractmethod
+    def test_connection(self) -> bool:
+        """Return True if the connection succeeds, raise ConnectorError otherwise."""
+        ...
+
+    @abstractmethod
+    def list_databases(self) -> list[str]:
+        """Return a list of accessible database names."""
+        ...
+
+    @abstractmethod
+    def list_schemas(self, database: str) -> list[str]:
+        """Return a list of schema names within the given database."""
+        ...
+
+    @abstractmethod
+    def list_tables(self, database: str, schema: str) -> list[TableInfo]:
+        """Return all base tables in the given database.schema."""
+        ...
+
+    @abstractmethod
+    def describe_table(self, database: str, schema: str, table: str) -> list[FieldInfo]:
+        """Return column metadata for the given table."""
+        ...
+
+
+# ---------------------------------------------------------------------------
+# BaseRelationshipInferrer — query log analysis
+# ---------------------------------------------------------------------------
+
+class BaseRelationshipInferrer(ABC):
+    """
+    Infers relationships between tables by analysing historical query logs.
+    Each warehouse implementation reads its own query history source.
+    """
+
+    @abstractmethod
+    def fetch_query_logs(
+        self,
+        database: str,
+        schema: str,
+        lookback_days: int = 30,
+        max_queries: int = 10_000,
+    ) -> list[str]:
+        """
+        Return a list of raw SQL query strings from the warehouse's query history.
+        Implementations must filter to SELECT statements only.
+        """
+        ...
+
+    @abstractmethod
+    def infer_relationships(
+        self,
+        database: str,
+        schema: str,
+        table_names: list[str],
+        lookback_days: int = 30,
+        min_confidence: float = 0.1,
+    ) -> list[InferredRelationship]:
+        """
+        Parse fetched query logs, extract JOIN patterns, compute confidence scores,
+        and return inferred relationships above min_confidence threshold.
+        """
+        ...

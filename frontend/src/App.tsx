@@ -1,0 +1,309 @@
+import React from 'react';
+import {
+  ReactFlow,
+  Background,
+  BackgroundVariant,
+  Controls,
+  ReactFlowProvider,
+  ConnectionMode,
+  MarkerType,
+  useNodesState,
+  useEdgesState,
+  addEdge,
+  useReactFlow,
+  type Node,
+  type Edge,
+  type Connection
+} from '@xyflow/react';
+import '@xyflow/react/dist/style.css';
+import { Search, X } from 'lucide-react';
+
+import { DatasetNode } from './components/nodes/DatasetNode';
+import { MetricNode } from './components/nodes/MetricNode';
+import { DatasetModal } from './components/modals/DatasetModal';
+import { Breadcrumb } from './components/Breadcrumb';
+import { ContextMenu } from './components/ContextMenu/ContextMenu';
+import { ViewDetailsModal } from './components/ContextMenu/actions/ViewDetailsModal';
+import { EditMetadataModal } from './components/ContextMenu/actions/EditMetadataModal';
+import { DeleteConfirmDialog } from './components/ContextMenu/actions/DeleteConfirmDialog';
+import { ToastProvider } from './components/Toast/ToastProvider';
+import type { DatasetFormData } from './components/modals/DatasetModal';
+import { useLayout } from './hooks/useLayout';
+import { usePersistence } from './hooks/usePersistence';
+import { useNodeActions } from './hooks/useNodeActions';
+import { ConnectorsSidebar } from './components/connectors/ConnectorsSidebar';
+
+const nodeTypes = {
+  dataset: DatasetNode,
+  metric: MetricNode,
+} as const;
+
+const defaultEdgeOptions = {
+  animated: true,
+  style: { stroke: '#71717a', strokeWidth: 1.5 },
+  type: 'smoothstep',
+  markerEnd: { type: MarkerType.ArrowClosed, color: '#71717a' },
+};
+
+const initialNodes: Node[] = [];
+const initialEdges: Edge[] = [];
+
+function Flow() {
+  const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
+  const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
+  const [isDatasetModalOpen, setIsDatasetModalOpen] = React.useState(false);
+  const [isConnectorSidebarOpen, setIsConnectorSidebarOpen] = React.useState(false);
+  const [searchQuery, setSearchQuery] = React.useState('');
+  const [focusFieldIndex, setFocusFieldIndex] = React.useState<number | undefined>(undefined);
+  const { onLayout } = useLayout();
+  const { fitView } = useReactFlow();
+  const {
+    handleAction,
+    isViewDetailsOpen,
+    setIsViewDetailsOpen,
+    isEditMetadataOpen,
+    setIsEditMetadataOpen,
+    isDeleteDialogOpen,
+    setIsDeleteDialogOpen,
+    handleDeleteSuccess,
+    handleEditSuccess,
+  } = useNodeActions();
+
+  usePersistence(nodes, edges, setNodes, setEdges, onLayout);
+
+  const handleCreateDataset = async (formData: DatasetFormData) => {
+    try {
+      // Create dataset in backend first
+      const response = await fetch('http://localhost:8000/api/datasets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: formData.name,
+          type: formData.type,
+          description: formData.description,
+          owner: formData.owner,
+          ai_instructions: formData.aiInstructions || null,
+          ai_synonyms: formData.synonyms || [],
+          fields: formData.fields.map((field, idx) => ({
+            name: field.name,
+            data_type: field.dataType,
+            is_primary_key: field.isPrimaryKey,
+            ai_synonyms: field.synonyms || [],
+            position: idx
+          }))
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error('Failed to create dataset');
+      }
+
+      const createdDataset = await response.json();
+
+      // Now create the node on the canvas using the backend-generated ID
+      const newNode: Node = {
+        id: createdDataset.id,
+        type: 'dataset',
+        position: {
+          x: Math.random() * 400 + 100,
+          y: Math.random() * 400 + 100
+        },
+        data: {
+          label: formData.name,
+          columns: formData.fields.map(field => ({
+            name: field.name,
+            type: field.dataType,
+            isKey: field.isPrimaryKey,
+          })),
+          health: 100,
+          // OSI metadata
+          type: formData.type,
+          description: formData.description,
+          owner: formData.owner,
+        },
+      };
+      setNodes((nds: Node[]) => [...nds, newNode]);
+      setIsDatasetModalOpen(false);
+    } catch (error) {
+      console.error('Error creating dataset:', error);
+      // Note: toast notifications would require importing toast from react-hot-toast
+      alert('Failed to create dataset. Please try again.');
+    }
+  };
+
+  const onConnect = React.useCallback(
+    (connection: Connection) => {
+      setEdges((eds) => addEdge(connection, eds));
+    },
+    [setEdges]
+  );
+
+  // Search functionality
+  const handleSearch = React.useCallback((query: string) => {
+    setSearchQuery(query);
+
+    if (!query.trim()) {
+      // Reset all nodes to visible
+      setNodes((nds) =>
+        nds.map((node) => ({
+          ...node,
+          hidden: false,
+        }))
+      );
+      return;
+    }
+
+    const lowerQuery = query.toLowerCase();
+    setNodes((nds) =>
+      nds.map((node) => {
+        const data = node.data as Record<string, string | undefined>;
+        const label = (data.label ?? '').toLowerCase();
+        const type = (data.type ?? '').toLowerCase();
+        const description = (data.description ?? '').toLowerCase();
+        const matches = label.includes(lowerQuery) ||
+          type.includes(lowerQuery) ||
+          description.includes(lowerQuery);
+
+        return {
+          ...node,
+          hidden: !matches,
+        };
+      })
+    );
+
+    // Fit view to show matching nodes
+    setTimeout(() => fitView({ duration: 300 }), 100);
+  }, [setNodes, fitView]);
+
+  const clearSearch = React.useCallback(() => {
+    setSearchQuery('');
+    setNodes((nds) =>
+      nds.map((node) => ({
+        ...node,
+        hidden: false,
+      }))
+    );
+  }, [setNodes]);
+
+  return (
+    <div className="w-screen h-screen bg-zinc-950 relative">
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
+        onConnect={onConnect}
+        nodeTypes={nodeTypes}
+        defaultEdgeOptions={defaultEdgeOptions}
+        connectionMode={ConnectionMode.Loose}
+        fitView
+        className="brightness-110"
+      >
+        <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#3f3f46" />
+        <Controls className="!bg-zinc-900 !border-zinc-800" />
+      </ReactFlow>
+
+      {/* Logo - Top Left */}
+      <div className="absolute top-6 left-6 z-10 flex flex-col items-start pointer-events-none">
+        <h1 className="text-2xl font-bold bg-gradient-to-r from-blue-400 to-purple-400 bg-clip-text text-transparent">SynthLayer</h1>
+        <p className="text-xs text-zinc-500 font-mono tracking-widest uppercase">Schema Designer</p>
+      </div>
+
+      {/* Breadcrumb Navigation */}
+      <Breadcrumb />
+
+      {/* Search Bar - Top Right */}
+      <div className="absolute top-6 right-6 z-10 w-80">
+        <div className="relative">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => handleSearch(e.target.value)}
+            placeholder="Search datasets and metrics..."
+            className="w-full pl-10 pr-10 py-2.5 bg-zinc-900/80 backdrop-blur border border-white/10 rounded-lg text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 transition-all"
+          />
+          {searchQuery && (
+            <button
+              onClick={clearSearch}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+        {searchQuery && (
+          <div className="mt-2 px-3 py-1.5 bg-zinc-900/80 backdrop-blur border border-white/10 rounded-lg text-xs text-zinc-400">
+            {nodes.filter(n => !n.hidden).length} result(s) found
+          </div>
+        )}
+      </div>
+
+      <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-10 flex gap-2 p-1.5 bg-zinc-900/80 backdrop-blur border border-white/10 rounded-full shadow-2xl">
+        <button onClick={() => onLayout('RIGHT')} className="px-4 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 rounded-full transition-all">
+          Auto Layout
+        </button>
+        <div className="w-px bg-white/10 my-1" />
+        <button onClick={() => setIsDatasetModalOpen(true)} className="px-4 py-2 text-xs font-medium text-blue-400 hover:bg-blue-500/10 rounded-full transition-all">
+          + Add Dataset
+        </button>
+        <div className="w-px bg-white/10 my-1" />
+        <button onClick={() => setIsConnectorSidebarOpen(true)} className="px-4 py-2 text-xs font-medium text-[#29B5E8] hover:bg-[#29B5E8]/10 rounded-full transition-all flex items-center gap-1.5">
+          ❄ Connect
+        </button>
+      </div>
+
+      {/* Dataset Creation Modal */}
+      <DatasetModal
+        isOpen={isDatasetModalOpen}
+        onClose={() => setIsDatasetModalOpen(false)}
+        onSubmit={handleCreateDataset}
+      />
+
+      {/* Context Menu */}
+      <ContextMenu onAction={handleAction} />
+
+      {/* Snowflake Connector Sidebar */}
+      <ConnectorsSidebar
+        isOpen={isConnectorSidebarOpen}
+        onClose={() => setIsConnectorSidebarOpen(false)}
+        onImportSuccess={(_ids) => {
+          // usePersistence will reload nodes from backend on next tick
+        }}
+      />
+
+      {/* Action Modals */}
+      <ViewDetailsModal
+        isOpen={isViewDetailsOpen}
+        onClose={() => setIsViewDetailsOpen(false)}
+        onOpenEditMetadata={(fieldIndex) => {
+          setFocusFieldIndex(fieldIndex);
+          setIsEditMetadataOpen(true);
+        }}
+      />
+      <EditMetadataModal
+        isOpen={isEditMetadataOpen}
+        onClose={() => {
+          setIsEditMetadataOpen(false);
+          setFocusFieldIndex(undefined);
+        }}
+        onSuccess={handleEditSuccess}
+        focusFieldIndex={focusFieldIndex}
+      />
+      <DeleteConfirmDialog
+        isOpen={isDeleteDialogOpen}
+        onClose={() => setIsDeleteDialogOpen(false)}
+        onSuccess={handleDeleteSuccess}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ReactFlowProvider>
+      <Flow />
+      <ToastProvider />
+    </ReactFlowProvider>
+  );
+}
