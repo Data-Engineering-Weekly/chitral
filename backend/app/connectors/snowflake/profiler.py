@@ -11,10 +11,12 @@ Snowflake during profiling.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.connectors.base import ConnectorError
+from app.connectors.snowflake.json_flattener import JsonColumnSchema, discover_json_schema
 
 
 # ---------------------------------------------------------------------------
@@ -55,14 +57,16 @@ class TableProfile:
     database: str
     total_rows: int
     columns: list[ColumnProfile]
+    json_schemas: dict[str, JsonColumnSchema] = field(default_factory=dict)
 
-    # Convenience lookup: column_name -> ColumnProfile
     def get_column(self, name: str) -> ColumnProfile | None:
         for col in self.columns:
             if col.column_name.upper() == name.upper():
                 return col
         return None
 
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Profiler
@@ -76,6 +80,12 @@ _DATETIME_TYPES = {"DATE", "TIMESTAMP", "DATETIME", "TIMESTAMP_NTZ", "TIMESTAMP_
 
 # Maximum distinct count to still fetch top-N categories
 _CATEGORICAL_MAX_DISTINCT = 500
+
+# SynthLayer types that represent JSON / semi-structured data
+_JSON_TYPES = {"JSON", "VARIANT", "OBJECT", "ARRAY"}
+
+# Low-cardinality JSON blobs are kept as categorical — no flattening needed
+_JSON_CATEGORICAL_THRESHOLD = 50
 
 
 def _is_numerical(data_type: str) -> bool:
@@ -197,8 +207,9 @@ class SnowflakeProfiler:
             )
 
             columns: list[ColumnProfile] = []
+            json_schemas: dict[str, JsonColumnSchema] = {}
+
             for (col_name, raw_sf_type) in col_rows:
-                # Resolve SynthLayer type from caller-supplied map or raw Snowflake type
                 lb_type = column_types.get(col_name, column_types.get(col_name.upper(), raw_sf_type))
 
                 col_profile = self._profile_column(
@@ -210,12 +221,38 @@ class SnowflakeProfiler:
                 )
                 columns.append(col_profile)
 
+                # JSON schema discovery for semi-structured columns
+                base_type = lb_type.upper().split("(")[0].strip()
+                if (
+                    base_type in _JSON_TYPES
+                    and col_profile.distinct_count > _JSON_CATEGORICAL_THRESHOLD
+                    and total_rows > 0
+                ):
+                    total_json_rows = total_rows - col_profile.null_count
+                    if total_json_rows > 0:
+                        try:
+                            js = discover_json_schema(
+                                conn=conn,
+                                fqn=fqn,
+                                json_col=col_name,
+                                total_json_rows=total_json_rows,
+                            )
+                            if js.fields:
+                                json_schemas[col_name] = js
+                        except ConnectorError:
+                            logger.warning(
+                                "JSON schema discovery failed for %s.%s; "
+                                "falling back to categorical.",
+                                table, col_name,
+                            )
+
             return TableProfile(
                 table_name=table,
                 schema_name=schema,
                 database=database,
                 total_rows=total_rows,
                 columns=columns,
+                json_schemas=json_schemas,
             )
         finally:
             conn.close()

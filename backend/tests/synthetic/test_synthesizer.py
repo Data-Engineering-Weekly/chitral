@@ -15,6 +15,8 @@ from app.connectors.snowflake.synthesizer import (
     SnowflakeSynthesizer,
     _datetime_format,
     _parse_handle_column,
+    _resolve_json_field_sdtype,
+    _SDTYPE_BOOLEAN,
     _SDTYPE_CATEGORICAL,
     _SDTYPE_DATETIME,
     _SDTYPE_ID,
@@ -349,3 +351,118 @@ class TestGenerate:
         synth._synthesizer = None
         with pytest.raises(RuntimeError, match="train"):
             synth.generate()
+
+
+# ---------------------------------------------------------------------------
+# Tests: JSON virtual column sdtype resolution
+# ---------------------------------------------------------------------------
+
+@dataclass
+class FakeJsonFieldInfo:
+    key_path: str
+    value_type: str
+    presence_rate: float = 0.9
+    distinct_count: int = 10
+    top_values: list = field(default_factory=list)
+    top_freqs: list = field(default_factory=list)
+
+
+class TestResolveJsonFieldSdtype:
+
+    def test_string_low_cardinality(self):
+        fi = FakeJsonFieldInfo(key_path="browser", value_type="string", distinct_count=10)
+        assert _resolve_json_field_sdtype(fi, 10_000) == _SDTYPE_CATEGORICAL
+
+    def test_string_high_cardinality(self):
+        fi = FakeJsonFieldInfo(key_path="page_title", value_type="string", distinct_count=5000)
+        assert _resolve_json_field_sdtype(fi, 10_000) == _SDTYPE_TEXT
+
+    def test_number(self):
+        fi = FakeJsonFieldInfo(key_path="screen_width", value_type="number", distinct_count=200)
+        assert _resolve_json_field_sdtype(fi, 10_000) == _SDTYPE_NUMERICAL
+
+    def test_boolean(self):
+        fi = FakeJsonFieldInfo(key_path="is_mobile", value_type="boolean", distinct_count=2)
+        assert _resolve_json_field_sdtype(fi, 10_000) == _SDTYPE_BOOLEAN
+
+    def test_mixed(self):
+        fi = FakeJsonFieldInfo(key_path="score", value_type="mixed", distinct_count=50)
+        assert _resolve_json_field_sdtype(fi, 10_000) == _SDTYPE_TEXT
+
+    def test_string_boundary_cardinality(self):
+        """At the 0.05 threshold boundary → categorical."""
+        fi = FakeJsonFieldInfo(key_path="status", value_type="string", distinct_count=500)
+        assert _resolve_json_field_sdtype(fi, 10_000) == _SDTYPE_CATEGORICAL
+
+    def test_string_just_above_threshold(self):
+        fi = FakeJsonFieldInfo(key_path="status", value_type="string", distinct_count=501)
+        assert _resolve_json_field_sdtype(fi, 10_000) == _SDTYPE_TEXT
+
+
+# ---------------------------------------------------------------------------
+# Tests: JSON reconstruction in generate()
+# ---------------------------------------------------------------------------
+
+class TestGenerateWithJsonReconstruction:
+
+    def test_reconstruct_called_after_synthesis(self):
+        """After generate(), JSON columns are reconstructed from virtual columns."""
+        from app.connectors.snowflake.json_flattener import JsonColumnSchema, JsonFieldInfo
+
+        ds = FakeDataset(id="d1", name="events", fields=[
+            FakeField("id", "INTEGER", is_primary_key=True),
+            FakeField("properties", "JSON"),
+        ])
+        synth = make_synthesizer([ds])
+
+        js = JsonColumnSchema(
+            column_name="properties",
+            total_json_rows=100,
+            fields=[
+                JsonFieldInfo(key_path="browser", value_type="string",
+                              presence_rate=0.9, distinct_count=10),
+            ],
+        )
+        synth._json_schemas = {"events": {"properties": js}}
+
+        mock_hma = MagicMock()
+        synthetic_df = pd.DataFrame({
+            "id": [1, 2],
+            "properties__browser": ["Chrome", "Firefox"],
+        })
+        mock_hma.sample.return_value = {"events": synthetic_df}
+        synth._synthesizer = mock_hma
+
+        with patch("sdv.evaluation.multi_table.evaluate_quality") as mock_eval:
+            mock_report = MagicMock()
+            mock_report.get_score.return_value = 0.85
+            mock_eval.return_value = mock_report
+            result = synth.generate(scale=1.0)
+
+        out_df = result.tables["events"]
+        assert "properties" in out_df.columns
+        assert "properties__browser" not in out_df.columns
+
+        import json
+        parsed = json.loads(out_df["properties"].iloc[0])
+        assert parsed["browser"] == "Chrome"
+
+    def test_no_json_schemas_unchanged(self):
+        """Tables without JSON schemas pass through unchanged."""
+        ds = FakeDataset(id="d1", name="T1", fields=[
+            FakeField("id", "INTEGER", is_primary_key=True),
+        ])
+        synth = make_synthesizer([ds])
+        synth._json_schemas = {}
+
+        mock_hma = MagicMock()
+        mock_hma.sample.return_value = {"T1": pd.DataFrame({"id": [10, 20]})}
+        synth._synthesizer = mock_hma
+
+        with patch("sdv.evaluation.multi_table.evaluate_quality") as mock_eval:
+            mock_report = MagicMock()
+            mock_report.get_score.return_value = 0.85
+            mock_eval.return_value = mock_report
+            result = synth.generate(scale=1.0)
+
+        assert list(result.tables["T1"].columns) == ["id"]

@@ -4,9 +4,9 @@ interface ContextMenuStore {
     isOpen: boolean;
     nodeId: string | null;
     nodeType: 'dataset' | 'metric' | null;
-    nodeData: any;
+    nodeData: Record<string, unknown> | null;
     position: { x: number; y: number };
-    openMenu: (nodeId: string, nodeType: 'dataset' | 'metric', nodeData: any, position: { x: number; y: number }) => void;
+    openMenu: (nodeId: string, nodeType: 'dataset' | 'metric', nodeData: Record<string, unknown>, position: { x: number; y: number }) => void;
     closeMenu: () => void;
 }
 

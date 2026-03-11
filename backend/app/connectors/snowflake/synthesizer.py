@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 if TYPE_CHECKING:
+    from app.connectors.snowflake.json_flattener import JsonColumnSchema, JsonFieldInfo
     from app.connectors.snowflake.profiler import ColumnProfile, TableProfile
     from app.connectors.snowflake.sampler import TableSample
     from app.models import Dataset, Relationship
@@ -49,6 +50,8 @@ _BOOLEAN_LB_TYPES = {"BOOLEAN", "BOOL"}
 # Cardinality threshold: ratio <= this → categorical; otherwise → text
 _CATEGORICAL_RATIO_THRESHOLD = 0.05
 _CATEGORICAL_SAMPLE_FALLBACK = 50   # used when no profile is available
+
+_JSON_LB_TYPES = {"JSON", "VARIANT", "OBJECT", "ARRAY"}
 
 
 # ---------------------------------------------------------------------------
@@ -86,8 +89,17 @@ class SnowflakeSynthesizer:
         self._synthesizer: Any = None   # populated by train()
         self._metadata: Any = None      # SDV MultiTableMetadata
         self._constraints: list[Any] = []
+        # table_name -> {col_name -> JsonColumnSchema} for post-synthesis reconstruction
+        self._json_schemas: dict[str, dict[str, "JsonColumnSchema"]] = {}
+        self._collect_json_schemas()
 
         self._metadata, self._constraints = self._build_metadata()
+
+    def _collect_json_schemas(self) -> None:
+        """Extract JSON schemas from profiles for use during metadata building and reconstruction."""
+        for profile in self._profiles.values():
+            if profile.json_schemas:
+                self._json_schemas[profile.table_name] = dict(profile.json_schemas)
 
     # ------------------------------------------------------------------
     # Metadata + constraints
@@ -114,10 +126,22 @@ class SnowflakeSynthesizer:
         for ds in ordered_datasets:
             table_name = ds.name
             profile = self._profiles.get(table_name.upper())
+            table_json_schemas = self._json_schemas.get(table_name, {})
 
             metadata.add_table(table_name)
 
             for f in ds.fields:
+                base_type = f.data_type.upper().split("(")[0].strip()
+
+                # JSON column with discovered schema → register virtual columns
+                if base_type in _JSON_LB_TYPES and f.name in table_json_schemas:
+                    js = table_json_schemas[f.name]
+                    for fi in js.fields:
+                        vcol_name = js.virtual_col_name(fi.key_path)
+                        vcol_sdtype = _resolve_json_field_sdtype(fi, js.total_json_rows)
+                        metadata.add_column(table_name, vcol_name, sdtype=vcol_sdtype)
+                    continue
+
                 sdtype, col_constraints = self._resolve_sdtype_and_constraints(
                     field_name=f.name,
                     lb_type=f.data_type,
@@ -312,6 +336,9 @@ class SnowflakeSynthesizer:
             warnings.simplefilter("ignore")
             synthetic_data: dict[str, pd.DataFrame] = self._synthesizer.sample(scale=scale)
 
+        # Reconstruct JSON columns from virtual columns
+        synthetic_data = self._reconstruct_json_columns(synthetic_data)
+
         quality_score = 0.0
         try:
             from sdv.evaluation.multi_table import evaluate_quality
@@ -332,10 +359,41 @@ class SnowflakeSynthesizer:
             diagnostic_warnings=warnings_list,
         )
 
+    def _reconstruct_json_columns(
+        self, synthetic_data: dict[str, pd.DataFrame],
+    ) -> dict[str, pd.DataFrame]:
+        """Reassemble virtual columns back into JSON columns for each table."""
+        from app.connectors.snowflake.json_flattener import reconstruct_json_column
+
+        for table_name, schemas in self._json_schemas.items():
+            if table_name not in synthetic_data:
+                continue
+            df = synthetic_data[table_name]
+            for _col_name, js in schemas.items():
+                df = reconstruct_json_column(df, js)
+            synthetic_data[table_name] = df
+        return synthetic_data
+
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _resolve_json_field_sdtype(fi: "JsonFieldInfo", total_json_rows: int) -> str:
+    """Determine SDV sdtype for a virtual column derived from a JSON key path."""
+    if fi.value_type == "boolean":
+        return _SDTYPE_BOOLEAN
+    if fi.value_type == "number":
+        return _SDTYPE_NUMERICAL
+    if fi.value_type == "mixed":
+        return _SDTYPE_TEXT
+    # "string" — use cardinality ratio
+    if total_json_rows > 0:
+        ratio = fi.distinct_count / total_json_rows
+        if ratio <= _CATEGORICAL_RATIO_THRESHOLD:
+            return _SDTYPE_CATEGORICAL
+    return _SDTYPE_TEXT
 
 def _parse_handle_column(handle: str) -> str:
     """

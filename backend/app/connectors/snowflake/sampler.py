@@ -7,12 +7,16 @@ No row data is ever persisted to disk or the database.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
 from app.connectors.base import ConnectorError
+from app.connectors.snowflake.json_flattener import flatten_json_column
+
+if TYPE_CHECKING:
+    from app.connectors.snowflake.json_flattener import JsonColumnSchema
 
 
 @dataclass
@@ -22,6 +26,7 @@ class TableSample:
     schema_name: str
     database: str
     data: pd.DataFrame   # real rows — in-memory only
+    json_schemas: dict[str, "JsonColumnSchema"] = field(default_factory=dict)
 
 
 class SnowflakeSampler:
@@ -95,6 +100,7 @@ class SnowflakeSampler:
         table: str,
         max_rows: int = 10_000,
         estimated_row_count: int | None = None,
+        json_schemas: dict[str, "JsonColumnSchema"] | None = None,
     ) -> TableSample:
         """
         Fetch up to max_rows rows from the given table.
@@ -140,11 +146,20 @@ class SnowflakeSampler:
                     "DataFrame is empty after sampling.",
                 )
 
+            # Flatten JSON columns using discovered schemas
+            applied_schemas: dict[str, "JsonColumnSchema"] = {}
+            if json_schemas:
+                for col_name, js in json_schemas.items():
+                    if col_name in df.columns and js.fields:
+                        df = flatten_json_column(df, js)
+                        applied_schemas[col_name] = js
+
             return TableSample(
                 table_name=table,
                 schema_name=schema,
                 database=database,
                 data=df,
+                json_schemas=applied_schemas,
             )
         finally:
             conn.close()
@@ -156,6 +171,7 @@ class SnowflakeSampler:
         table_names: list[str],
         max_rows: int = 10_000,
         row_counts: dict[str, int] | None = None,
+        json_schemas_map: dict[str, dict[str, "JsonColumnSchema"]] | None = None,
     ) -> list[TableSample]:
         """
         Sample all listed tables sequentially.
@@ -163,8 +179,11 @@ class SnowflakeSampler:
         Args:
             row_counts: Optional dict of table_name -> estimated_row_count
                         used to tune the TABLESAMPLE percentage per table.
+            json_schemas_map: Optional dict of table_name -> {col_name -> JsonColumnSchema}.
+                              JSON columns are flattened into virtual columns post-sample.
         """
         row_counts = row_counts or {}
+        json_schemas_map = json_schemas_map or {}
         return [
             self.sample_table(
                 database=database,
@@ -172,6 +191,7 @@ class SnowflakeSampler:
                 table=table,
                 max_rows=max_rows,
                 estimated_row_count=row_counts.get(table),
+                json_schemas=json_schemas_map.get(table),
             )
             for table in table_names
         ]

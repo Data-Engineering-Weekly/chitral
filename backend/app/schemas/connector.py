@@ -5,17 +5,28 @@ Re-exported via app/schemas/__init__.py — consumers use:
 """
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
 class SnowflakeCredentials(BaseModel):
     """Snowflake connection credentials — never persisted to disk or DB."""
+    connector_type: Literal["snowflake"] = "snowflake"
     account: str = Field(..., description="Snowflake account identifier, e.g. 'myorg-myaccount'")
     user: str
     password: str
     warehouse: str
     role: str | None = None
     database: str | None = None
+
+
+class SQLiteCredentials(BaseModel):
+    """SQLite connection credentials — path to a local .db file."""
+    connector_type: Literal["sqlite"] = "sqlite"
+    db_path: str = Field(..., description="Absolute or relative path to the SQLite .db file")
+    database: str = Field(default="main", description="Logical database name (default: main)")
+    schema_name: str = Field(default="main", description="Logical schema name (default: main)")
 
 
 class TableSelector(BaseModel):
@@ -85,3 +96,26 @@ class ImportResponse(BaseModel):
     relationships_created: int
     dataset_ids: list[str]
     warnings: list[str]       # e.g. "Query log access denied, relationships skipped"
+
+
+# ---------------------------------------------------------------------------
+# SQLite-specific request schemas
+# ---------------------------------------------------------------------------
+
+class SQLiteTestResponse(BaseModel):
+    success: bool
+    message: str
+    tables: list[str] | None = None
+
+
+class SQLiteIntrospectRequest(BaseModel):
+    credentials: SQLiteCredentials
+    database: str = "main"
+    schema_name: str = "main"
+
+
+class SQLiteImportRequest(BaseModel):
+    credentials: SQLiteCredentials
+    database: str = "main"
+    schema_name: str = "main"
+    tables: list[str]

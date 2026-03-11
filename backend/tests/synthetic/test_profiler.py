@@ -221,6 +221,89 @@ class TestCategoricalProfiling:
 # Tests: error handling
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Tests: JSON schema discovery integration
+# ---------------------------------------------------------------------------
+
+class TestJsonSchemaProfiling:
+
+    def test_json_column_triggers_discovery(self):
+        """JSON column with high distinct_count triggers discover_json_schema()."""
+        conn = make_conn([
+            [(10_000,)],                            # COUNT(*)
+            [("PROPERTIES", "VARIANT")],            # columns
+            [(100, 5000)],                          # null=100, distinct=5000 (>50 threshold)
+            # LATERAL FLATTEN discovery query
+            [("browser", "VARCHAR", 9000, 10)],
+            # top values for "browser"
+            [("Chrome", 6000)],
+        ])
+        profiler = make_profiler(conn)
+        profile = profiler.profile_table("DB", "SCH", "TBL",
+                                         column_types={"PROPERTIES": "JSON"})
+
+        assert "PROPERTIES" in profile.json_schemas
+        js = profile.json_schemas["PROPERTIES"]
+        assert len(js.fields) >= 1
+        assert js.fields[0].key_path == "browser"
+
+    def test_json_column_low_cardinality_skips_discovery(self):
+        """JSON column with distinct_count <= 50 skips discovery."""
+        conn = make_conn([
+            [(1_000,)],
+            [("METADATA", "VARIANT")],
+            [(0, 10)],                              # distinct=10 ≤ 50
+            # top categories (low cardinality varchar fallback)
+            [('{"type":"A"}', 800), ('{"type":"B"}', 200)],
+        ])
+        profiler = make_profiler(conn)
+        profile = profiler.profile_table("DB", "SCH", "TBL",
+                                         column_types={"METADATA": "JSON"})
+
+        assert profile.json_schemas == {}
+
+    def test_json_discovery_failure_falls_back_gracefully(self):
+        """If discover_json_schema raises ConnectorError, fall back to categorical."""
+        from unittest.mock import patch
+        from app.connectors.base import ConnectorError as CE
+
+        conn = make_conn([
+            [(10_000,)],
+            [("PROPS", "VARIANT")],
+            [(0, 5000)],                            # high cardinality → triggers discovery
+        ])
+
+        profiler = make_profiler(conn)
+
+        with patch(
+            "app.connectors.snowflake.profiler.discover_json_schema",
+            side_effect=CE("boom"),
+        ):
+            profile = profiler.profile_table("DB", "SCH", "TBL",
+                                             column_types={"PROPS": "JSON"})
+
+        assert profile.json_schemas == {}
+        assert len(profile.columns) == 1
+
+    def test_json_discovery_empty_schema_not_stored(self):
+        """discover_json_schema returning empty fields → not stored in json_schemas."""
+        conn = make_conn([
+            [(10_000,)],
+            [("PROPS", "VARIANT")],
+            [(0, 5000)],
+            [],                                     # LATERAL FLATTEN returns no rows
+        ])
+        profiler = make_profiler(conn)
+        profile = profiler.profile_table("DB", "SCH", "TBL",
+                                         column_types={"PROPS": "JSON"})
+
+        assert profile.json_schemas == {}
+
+
+# ---------------------------------------------------------------------------
+# Tests: error handling
+# ---------------------------------------------------------------------------
+
 class TestProfilerErrors:
 
     def test_connector_error_raised_on_failure(self):
