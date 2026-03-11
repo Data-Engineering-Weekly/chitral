@@ -41,7 +41,8 @@ export function usePersistence(
             }
         }
         load();
-    }, []); // Empty dependencies to run only once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     // Save on Change (Debounced)
     useEffect(() => {

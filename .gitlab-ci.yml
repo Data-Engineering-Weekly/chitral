@@ -1,0 +1,32 @@
+stages:
+  - test
+
+backend-test:
+  stage: test
+  image: python:3.12
+  cache:
+    key:
+      files:
+        - backend/pyproject.toml
+    paths:
+      - backend/.venv/
+  before_script:
+    - pip install uv
+    - make backend-install
+  script:
+    - make test
+
+frontend-build:
+  stage: test
+  image: node:22
+  cache:
+    key:
+      files:
+        - frontend/package-lock.json
+    paths:
+      - frontend/node_modules/
+  before_script:
+    - make frontend-install
+  script:
+    - make lint
+    - make build

@@ -7,7 +7,7 @@ import { useFocusMode } from './useFocusMode';
 const API_URL = 'http://localhost:8000/api';
 
 export function useNodeActions() {
-    const { nodeId, nodeType, nodeData, closeMenu } = useContextMenuStore();
+    const { nodeId, nodeType, closeMenu } = useContextMenuStore();
     const { setNodes, setEdges } = useReactFlow();
     const { showLineage } = useFocusMode();
 
@@ -74,7 +74,7 @@ export function useNodeActions() {
                     const newDataset = await res.json();
                     toast.success(`Duplicated as ${newDataset.name}`);
                     // TODO: Add new node to canvas
-                } catch (err) {
+                } catch {
                     toast.error('Failed to duplicate dataset');
                 }
                 break;
@@ -122,7 +122,7 @@ export function useNodeActions() {
                     const newMetric = await res.json();
                     toast.success(`Cloned as ${newMetric.name}`);
                     // TODO: Add new node to canvas
-                } catch (err) {
+                } catch {
                     toast.error('Failed to clone metric');
                 }
                 break;
@@ -137,7 +137,7 @@ export function useNodeActions() {
         if (!modalActions.includes(actionId)) {
             closeMenu();
         }
-    }, [nodeId, nodeType, nodeData, closeMenu, setNodes, setEdges, showLineage]);
+    }, [nodeId, nodeType, closeMenu, showLineage]);
 
     const handleDeleteSuccess = () => {
         // Remove node from canvas

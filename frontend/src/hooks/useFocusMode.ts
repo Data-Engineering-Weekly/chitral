@@ -22,7 +22,7 @@ export function useFocusMode() {
             const data = await res.json();
 
             // Transform nodes to React Flow format
-            const nodes = data.nodes.map((node: any) => ({
+            const nodes = data.nodes.map((node: Record<string, unknown>) => ({
                 id: node.id,
                 type: node.type || 'dataset',
                 position: { x: node.position_x || 0, y: node.position_y || 0 },
@@ -32,7 +32,7 @@ export function useFocusMode() {
                     description: node.description,
                     owner: node.owner,
                     // Transform fields to columns format expected by DatasetNode
-                    columns: node.fields ? node.fields.map((field: any) => ({
+                    columns: node.fields ? (node.fields as Record<string, unknown>[]).map((field: Record<string, unknown>) => ({
                         name: field.name,
                         type: field.data_type || field.dataType,
                         isKey: field.is_primary_key || field.isPrimaryKey,
@@ -45,7 +45,7 @@ export function useFocusMode() {
             }));
 
             // Transform edges to React Flow format
-            const edges = data.edges.map((edge: any) => ({
+            const edges = data.edges.map((edge: Record<string, unknown>) => ({
                 id: edge.id,
                 source: edge.source_id,
                 target: edge.target_id,

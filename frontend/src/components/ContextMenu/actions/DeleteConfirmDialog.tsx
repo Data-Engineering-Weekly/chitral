@@ -14,7 +14,7 @@ export function DeleteConfirmDialog({ isOpen, onClose, onSuccess }: DeleteConfir
     const [confirmText, setConfirmText] = useState('');
     const [loading, setLoading] = useState(false);
 
-    const nodeName = nodeData?.label || 'this item';
+    const nodeName = (nodeData?.label as string) || 'this item';
     const isConfirmed = confirmText === nodeName;
 
     const handleDelete = async () => {

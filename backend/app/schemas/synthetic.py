@@ -4,26 +4,41 @@ Re-exported via app/schemas/__init__.py.
 """
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Annotated, Union
+
+from pydantic import BaseModel, Discriminator, Field, Tag
 
 
 class TableSynthesisConfig(BaseModel):
     """Per-table configuration for a synthesis job."""
     dataset_id: str                                  # SynthLayer Dataset UUID
-    table_name: str                                  # Snowflake table name
+    table_name: str                                  # table name
     sample_rows: int = Field(default=10_000, ge=1)   # rows to fetch for training
     output_rows: int | None = Field(default=None, ge=1)  # rows to generate; None = match sample
 
 
+def _credential_discriminator(v: dict | BaseModel) -> str:
+    if isinstance(v, dict):
+        return v.get("connector_type", "snowflake")
+    return getattr(v, "connector_type", "snowflake")
+
+
+ConnectorCredentials = Annotated[
+    Union[
+        Annotated["SnowflakeCredentials", Tag("snowflake")],
+        Annotated["SQLiteCredentials", Tag("sqlite")],
+    ],
+    Discriminator(_credential_discriminator),
+]
+
+
 class SynthesisRequest(BaseModel):
     """Request body for POST /api/synthetic/generate."""
-    # Re-uses SnowflakeCredentials from connector schemas — imported lazily
-    # to avoid circular imports; type annotation uses string literal
-    credentials: "SnowflakeCredentials"  # type: ignore[name-defined]  # noqa: F821
+    credentials: ConnectorCredentials
     database: str
     schema_name: str
     tables: list[TableSynthesisConfig] = Field(..., min_length=1)
-    preserve_relationships: bool = True  # use HMASynthesizer; False = per-table GaussianCopulaSynthesizer
+    preserve_relationships: bool = True
     scale: float = Field(default=1.0, gt=0, le=10.0)
 
 
@@ -45,6 +60,6 @@ class SynthesisStatusResponse(BaseModel):
     error: str | None = None                 # available when failed
 
 
-# Resolve forward reference for SynthesisRequest.credentials
-from app.schemas.connector import SnowflakeCredentials  # noqa: E402
+# Resolve forward references for SynthesisRequest.credentials
+from app.schemas.connector import SnowflakeCredentials, SQLiteCredentials  # noqa: E402
 SynthesisRequest.model_rebuild()

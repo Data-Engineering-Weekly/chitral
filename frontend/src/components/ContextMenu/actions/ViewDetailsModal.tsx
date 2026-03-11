@@ -3,6 +3,35 @@ import { X, Database, Link as LinkIcon, MoreVertical, Edit2, Trash2 } from 'luci
 import { useContextMenuStore } from '../../../stores/contextMenuStore';
 import toast from 'react-hot-toast';
 
+interface FieldRecord {
+    name: string;
+    data_type?: string;
+    dataType?: string;
+    is_primary_key?: boolean;
+    isPrimaryKey?: boolean;
+    ai_synonyms?: string[];
+    aiSynonyms?: string[];
+}
+
+interface RelationshipRecord {
+    from_dataset: string;
+    to_dataset: string;
+    type?: string;
+}
+
+interface Details {
+    name: string;
+    type?: string;
+    description?: string;
+    owner?: string;
+    ai_instructions?: string;
+    created_at: string;
+    updated_at: string;
+    fields?: FieldRecord[];
+    formula?: string;
+    relationships?: RelationshipRecord[];
+}
+
 interface ViewDetailsModalProps {
     isOpen: boolean;
     onClose: () => void;
@@ -11,7 +40,7 @@ interface ViewDetailsModalProps {
 
 export function ViewDetailsModal({ isOpen, onClose, onOpenEditMetadata }: ViewDetailsModalProps) {
     const { nodeId, nodeType, nodeData } = useContextMenuStore();
-    const [details, setDetails] = useState<any>(null);
+    const [details, setDetails] = useState<Details | null>(null);
     const [loading, setLoading] = useState(false);
     const [openMenuIndex, setOpenMenuIndex] = useState<number | null>(null);
     const [deleteConfirmIndex, setDeleteConfirmIndex] = useState<number | null>(null);
@@ -21,6 +50,7 @@ export function ViewDetailsModal({ isOpen, onClose, onOpenEditMetadata }: ViewDe
         if (isOpen && nodeId) {
             fetchDetails();
         }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isOpen, nodeId]);
 
     // Click outside handler to close dropdown
@@ -67,11 +97,11 @@ export function ViewDetailsModal({ isOpen, onClose, onOpenEditMetadata }: ViewDe
         setOpenMenuIndex(null);
         setDeleteConfirmIndex(null);
 
-        try {
-            // Remove the field from the array
-            const updatedFields = details.fields.filter((_: any, idx: number) => idx !== fieldIndex);
+        if (!details) return;
 
-            // Update the dataset via API
+        try {
+            const updatedFields = (details.fields ?? []).filter((_, idx) => idx !== fieldIndex);
+
             const res = await fetch(`http://localhost:8000/api/datasets/${nodeId}`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
@@ -81,7 +111,7 @@ export function ViewDetailsModal({ isOpen, onClose, onOpenEditMetadata }: ViewDe
                     description: details.description,
                     owner: details.owner,
                     ai_instructions: details.ai_instructions,
-                    fields: updatedFields.map((f: any, idx: number) => ({
+                    fields: updatedFields.map((f, idx) => ({
                         name: f.name,
                         data_type: f.data_type || f.dataType,
                         is_primary_key: f.is_primary_key || f.isPrimaryKey,
@@ -115,7 +145,7 @@ export function ViewDetailsModal({ isOpen, onClose, onOpenEditMetadata }: ViewDe
                         </div>
                         <div>
                             <h2 className="text-xl font-semibold text-white">
-                                {nodeData?.label || details?.name || 'Loading...'}
+                                {(nodeData?.label as string) || details?.name || 'Loading...'}
                             </h2>
                             <p className="text-sm text-zinc-500">
                                 {nodeType === 'dataset' ? 'Dataset Details' : 'Metric Details'}
@@ -150,7 +180,7 @@ export function ViewDetailsModal({ isOpen, onClose, onOpenEditMetadata }: ViewDe
                                     </div>
                                     <div>
                                         <p className="text-xs text-zinc-500">Type</p>
-                                        <p className="text-sm text-white">{details.type || 'Dataset'}</p>
+                                        <p className="text-sm text-white">{details.type ?? 'Dataset'}</p>
                                     </div>
                                     <div>
                                         <p className="text-xs text-zinc-500">Created</p>
@@ -196,7 +226,7 @@ export function ViewDetailsModal({ isOpen, onClose, onOpenEditMetadata }: ViewDe
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                {details.fields.map((field: any, idx: number) => {
+                                                {details.fields.map((field, idx) => {
                                                     const isPrimaryKey = field.is_primary_key || field.isPrimaryKey;
                                                     const dataType = field.data_type || field.dataType;
                                                     const synonyms = field.ai_synonyms || field.aiSynonyms || [];
@@ -298,7 +328,7 @@ export function ViewDetailsModal({ isOpen, onClose, onOpenEditMetadata }: ViewDe
                             )}
 
                             {/* Empty state for datasets without fields */}
-                            {nodeType === 'dataset' && (!details.fields || details.fields.length === 0) && (
+                            {nodeType === 'dataset' && (!details.fields || (details.fields).length === 0) && (
                                 <div>
                                     <h3 className="text-sm font-semibold text-zinc-400 uppercase tracking-wider mb-3">
                                         Fields
@@ -329,7 +359,7 @@ export function ViewDetailsModal({ isOpen, onClose, onOpenEditMetadata }: ViewDe
                                         Relationships ({details.relationships.length})
                                     </h3>
                                     <div className="space-y-2">
-                                        {details.relationships.map((rel: any, idx: number) => (
+                                        {details.relationships.map((rel, idx) => (
                                             <div
                                                 key={idx}
                                                 className="p-3 bg-white/5 rounded-lg border border-white/5"
@@ -338,7 +368,7 @@ export function ViewDetailsModal({ isOpen, onClose, onOpenEditMetadata }: ViewDe
                                                     {rel.from_dataset} → {rel.to_dataset}
                                                 </p>
                                                 <p className="text-xs text-zinc-500">
-                                                    {rel.type || 'Related'}
+                                                    {rel.type ?? 'Related'}
                                                 </p>
                                             </div>
                                         ))}

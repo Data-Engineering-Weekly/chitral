@@ -48,6 +48,7 @@ export function EditMetadataModal({ isOpen, onClose, onSuccess, focusFieldIndex 
             // Pass nodeType and nodeId directly since state hasn't updated yet
             fetchCurrentData(nodeType, nodeId);
         }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isOpen, nodeId]);
 
     const fetchCurrentData = async (type: 'dataset' | 'metric' | null = capturedNodeType, id: string | null = capturedNodeId) => {
@@ -69,7 +70,7 @@ export function EditMetadataModal({ isOpen, onClose, onSuccess, focusFieldIndex 
 
             // Load fields for datasets
             if (type === 'dataset' && data.fields) {
-                setFields(data.fields.map((f: any) => ({
+                setFields(data.fields.map((f: Record<string, unknown>) => ({
                     name: f.name,
                     data_type: f.data_type || f.dataType,
                     is_primary_key: f.is_primary_key || f.isPrimaryKey || false,
@@ -110,7 +111,7 @@ export function EditMetadataModal({ isOpen, onClose, onSuccess, focusFieldIndex 
                 ? `http://localhost:8000/api/datasets/${capturedNodeId}`
                 : `http://localhost:8000/api/metrics/${capturedNodeId}`;
 
-            const payload: any = {
+            const payload: Record<string, unknown> = {
                 name: formData.name,
                 description: formData.description,
                 owner: formData.owner,

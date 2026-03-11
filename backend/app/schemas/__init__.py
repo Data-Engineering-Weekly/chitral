@@ -21,14 +21,18 @@ from app.schemas.relationship import (
 )
 from app.schemas.connector import (
     SnowflakeCredentials,
+    SQLiteCredentials,
     TableSelector,
     SnowflakeTestResponse,
+    SQLiteTestResponse,
     TableInfoSchema,
     IntrospectRequest,
+    SQLiteIntrospectRequest,
     InferRelationshipsRequest,
     InferRelationshipsResponse,
     InferredRelationshipSchema,
     ImportRequest,
+    SQLiteImportRequest,
     ImportResponse,
 )
 from app.schemas.synthetic import (
@@ -58,14 +62,18 @@ __all__ = [
     "SuccessResponse",
     # Connector
     "SnowflakeCredentials",
+    "SQLiteCredentials",
     "TableSelector",
     "SnowflakeTestResponse",
+    "SQLiteTestResponse",
     "TableInfoSchema",
     "IntrospectRequest",
+    "SQLiteIntrospectRequest",
     "InferRelationshipsRequest",
     "InferRelationshipsResponse",
     "InferredRelationshipSchema",
     "ImportRequest",
+    "SQLiteImportRequest",
     "ImportResponse",
     # Synthetic
     "TableSynthesisConfig",

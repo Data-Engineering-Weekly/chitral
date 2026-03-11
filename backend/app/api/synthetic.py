@@ -28,10 +28,13 @@ from app.connectors.snowflake.client import SnowflakeConfig
 from app.connectors.snowflake.profiler import SnowflakeProfiler
 from app.connectors.snowflake.sampler import SnowflakeSampler
 from app.connectors.snowflake.synthesizer import SnowflakeSynthesizer
+from app.connectors.sqlite.client import SQLiteConfig
+from app.connectors.sqlite.profiler import SQLiteProfiler
+from app.connectors.sqlite.sampler import SQLiteSampler
 from app.core.database import get_db
 from app.core.jobs import JobStatus, job_store
 from app.crud import crud
-from app.schemas.connector import SnowflakeCredentials
+from app.schemas.connector import SnowflakeCredentials, SQLiteCredentials
 from app.schemas.synthetic import (
     SynthesisJobResponse,
     SynthesisRequest,
@@ -74,7 +77,7 @@ def _build_zip(tables: dict) -> bytes:
 
 def _run_synthesis_pipeline(
     job_id: str,
-    config: SnowflakeConfig,
+    config: SnowflakeConfig | SQLiteConfig,
     body: SynthesisRequest,
     datasets: list,
     relationships: list,
@@ -102,8 +105,15 @@ def _run_synthesis_pipeline(
         # ----------------------------------------------------------------
         # Step 1: Profile full tables
         # ----------------------------------------------------------------
-        update(f"Profiling {len(table_names)} table(s) from Snowflake…")
-        profiler = SnowflakeProfiler(config)
+        is_sqlite = isinstance(config, SQLiteConfig)
+        connector_label = "SQLite" if is_sqlite else "Snowflake"
+
+        update(f"Profiling {len(table_names)} table(s) from {connector_label}…")
+        if is_sqlite:
+            profiler = SQLiteProfiler(config)
+        else:
+            profiler = SnowflakeProfiler(config)
+
         profiles = profiler.profile_tables(
             database=body.database,
             schema=body.schema_name,
@@ -113,6 +123,12 @@ def _run_synthesis_pipeline(
 
         # Row counts from profiler for TABLESAMPLE estimation
         row_counts = {p.table_name: p.total_rows for p in profiles}
+
+        # Collect JSON schemas for semi-structured column flattening
+        json_schemas_map: dict[str, dict] = {}
+        for p in profiles:
+            if p.json_schemas:
+                json_schemas_map[p.table_name] = p.json_schemas
 
         # Check for empty tables
         empty_tables = [p.table_name for p in profiles if p.total_rows == 0]
@@ -126,13 +142,18 @@ def _run_synthesis_pipeline(
         # Step 2: Sample rows
         # ----------------------------------------------------------------
         update(f"Sampling up to {max(sample_rows_map.values())} rows per table…")
-        sampler = SnowflakeSampler(config)
+        if is_sqlite:
+            sampler = SQLiteSampler(config)
+        else:
+            sampler = SnowflakeSampler(config)
+
         samples = sampler.sample_tables(
             database=body.database,
             schema=body.schema_name,
             table_names=table_names,
             max_rows=max(sample_rows_map.values()),
             row_counts=row_counts,
+            json_schemas_map=json_schemas_map,
         )
 
         # ----------------------------------------------------------------
@@ -258,7 +279,14 @@ async def generate_synthetic_data(
 
     # ---- Create job and submit to background thread ----
     job = job_store.create()
-    config = _make_snowflake_config(body.credentials)
+    if isinstance(body.credentials, SQLiteCredentials):
+        config: SnowflakeConfig | SQLiteConfig = SQLiteConfig(
+            db_path=body.credentials.db_path,
+            database=body.credentials.database,
+            schema=body.credentials.schema_name,
+        )
+    else:
+        config = _make_snowflake_config(body.credentials)
 
     _executor.submit(
         _run_synthesis_pipeline,

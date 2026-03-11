@@ -267,7 +267,7 @@ function Flow() {
       <ConnectorsSidebar
         isOpen={isConnectorSidebarOpen}
         onClose={() => setIsConnectorSidebarOpen(false)}
-        onImportSuccess={(_ids) => {
+        onImportSuccess={() => {
           // usePersistence will reload nodes from backend on next tick
         }}
       />

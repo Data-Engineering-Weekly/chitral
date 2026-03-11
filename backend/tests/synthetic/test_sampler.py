@@ -137,6 +137,81 @@ class TestSampleTable:
 
 
 # ---------------------------------------------------------------------------
+# Tests: JSON schema flattening
+# ---------------------------------------------------------------------------
+
+class TestSampleWithJsonSchemas:
+
+    def test_json_schemas_flattens_columns(self):
+        """Passing json_schemas flattens JSON columns in the sampled DataFrame."""
+        from app.connectors.snowflake.json_flattener import JsonColumnSchema, JsonFieldInfo
+
+        rows = [
+            (1, '{"browser": "Chrome", "page": "/home"}'),
+            (2, '{"browser": "Firefox", "page": "/about"}'),
+        ]
+        conn = make_df_conn(rows, ["id", "properties"])
+        sampler = make_sampler_with_conn(conn)
+
+        js = JsonColumnSchema(
+            column_name="properties",
+            total_json_rows=2,
+            fields=[
+                JsonFieldInfo(key_path="browser", value_type="string",
+                              presence_rate=1.0, distinct_count=2),
+                JsonFieldInfo(key_path="page", value_type="string",
+                              presence_rate=1.0, distinct_count=2),
+            ],
+        )
+
+        result = sampler.sample_table(
+            "DB", "SCH", "EVENTS", max_rows=10,
+            json_schemas={"properties": js},
+        )
+
+        assert "properties" not in result.data.columns
+        assert "properties__browser" in result.data.columns
+        assert "properties__page" in result.data.columns
+        assert list(result.data["properties__browser"]) == ["Chrome", "Firefox"]
+
+    def test_without_json_schemas_unchanged(self):
+        """No json_schemas → DataFrame is unchanged."""
+        rows = [(1, '{"browser": "Chrome"}')]
+        conn = make_df_conn(rows, ["id", "properties"])
+        sampler = make_sampler_with_conn(conn)
+
+        result = sampler.sample_table("DB", "SCH", "EVENTS", max_rows=10)
+
+        assert "properties" in result.data.columns
+        assert "properties__browser" not in result.data.columns
+
+    def test_json_schemas_passed_through_on_sample(self):
+        """TableSample.json_schemas is populated for downstream use."""
+        from app.connectors.snowflake.json_flattener import JsonColumnSchema, JsonFieldInfo
+
+        rows = [(1, '{"browser": "Chrome"}')]
+        conn = make_df_conn(rows, ["id", "properties"])
+        sampler = make_sampler_with_conn(conn)
+
+        js = JsonColumnSchema(
+            column_name="properties",
+            total_json_rows=1,
+            fields=[
+                JsonFieldInfo(key_path="browser", value_type="string",
+                              presence_rate=1.0, distinct_count=1),
+            ],
+        )
+
+        result = sampler.sample_table(
+            "DB", "SCH", "EVENTS", max_rows=10,
+            json_schemas={"properties": js},
+        )
+
+        assert "properties" in result.json_schemas
+        assert result.json_schemas["properties"] is js
+
+
+# ---------------------------------------------------------------------------
 # Tests: sample_tables (convenience)
 # ---------------------------------------------------------------------------
 

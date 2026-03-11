@@ -17,10 +17,11 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.connectors.base import ConnectorError
+from app.connectors.base import ConnectorError, TableInfo
 from app.connectors.snowflake.client import SnowflakeConfig, SnowflakeConnector
 from app.connectors.snowflake.inferrer import SnowflakeRelationshipInferrer
 from app.connectors.snowflake.transformer import SnowflakeTransformer
+from app.connectors.sqlite.client import SQLiteConfig, SQLiteConnector
 from app.core.database import get_db
 from app.crud import crud
 from app.schemas import DatasetCreate, RelationshipCreate
@@ -31,6 +32,10 @@ from app.schemas.connector import (
     InferRelationshipsResponse,
     InferredRelationshipSchema,
     IntrospectRequest,
+    SQLiteCredentials,
+    SQLiteImportRequest,
+    SQLiteIntrospectRequest,
+    SQLiteTestResponse,
     SnowflakeCredentials,
     SnowflakeTestResponse,
     TableInfoSchema,
@@ -283,6 +288,135 @@ async def import_from_snowflake(
     return ImportResponse(
         datasets_created=len(dataset_ids),
         relationships_created=relationships_created,
+        dataset_ids=dataset_ids,
+        warnings=warnings,
+    )
+
+
+# ===========================================================================
+# SQLite connector routes
+# ===========================================================================
+
+def _make_sqlite_config(creds: SQLiteCredentials) -> SQLiteConfig:
+    return SQLiteConfig(
+        db_path=creds.db_path,
+        database=creds.database,
+        schema=creds.schema_name,
+    )
+
+
+# ---------------------------------------------------------------------------
+# POST /api/connectors/sqlite/test
+# ---------------------------------------------------------------------------
+
+@router.post("/sqlite/test", response_model=SQLiteTestResponse)
+async def test_sqlite_connection(credentials: SQLiteCredentials) -> SQLiteTestResponse:
+    """Verify a SQLite database file exists and is readable."""
+    config = _make_sqlite_config(credentials)
+    connector = SQLiteConnector(config)
+    try:
+        connector.test_connection()
+        tables = connector.list_tables(config.database, config.schema)
+        return SQLiteTestResponse(
+            success=True,
+            message="Connected successfully",
+            tables=[t.name for t in tables],
+        )
+    except ConnectorError as exc:
+        return SQLiteTestResponse(success=False, message=exc.user_message)
+    except Exception as exc:
+        logger.error("Unexpected error during SQLite test: %s", exc, exc_info=True)
+        return SQLiteTestResponse(success=False, message="An unexpected error occurred.")
+
+
+# ---------------------------------------------------------------------------
+# POST /api/connectors/sqlite/introspect
+# ---------------------------------------------------------------------------
+
+@router.post("/sqlite/introspect", response_model=list[TableInfoSchema])
+async def introspect_sqlite(body: SQLiteIntrospectRequest) -> list[TableInfoSchema]:
+    """List all tables in a SQLite database."""
+    config = _make_sqlite_config(body.credentials)
+    connector = SQLiteConnector(config)
+    try:
+        tables = connector.list_tables(body.database, body.schema_name)
+        return [
+            TableInfoSchema(
+                name=t.name,
+                schema_name=t.schema,
+                database=t.database,
+                row_count=t.row_count,
+                comment=t.comment,
+            )
+            for t in tables
+        ]
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+    except Exception as exc:
+        logger.error("Error during SQLite introspection: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Schema introspection failed.") from exc
+
+
+# ---------------------------------------------------------------------------
+# POST /api/connectors/sqlite/import
+# ---------------------------------------------------------------------------
+
+@router.post("/sqlite/import", response_model=ImportResponse)
+async def import_from_sqlite(
+    body: SQLiteImportRequest,
+    db: Session = Depends(get_db),
+) -> ImportResponse:
+    """
+    Import selected SQLite tables as SynthLayer Dataset nodes.
+    Reuses SnowflakeTransformer since it only needs TableInfo + FieldInfo.
+    """
+    config = _make_sqlite_config(body.credentials)
+    connector = SQLiteConnector(config)
+    transformer = SnowflakeTransformer()
+
+    warnings: list[str] = []
+    tables_with_fields = []
+
+    try:
+        for table_name in body.tables:
+            fields = connector.describe_table(body.database, body.schema_name, table_name)
+            table_info = TableInfo(
+                name=table_name,
+                schema=body.schema_name,
+                database=body.database,
+            )
+            tables_with_fields.append((table_info, fields))
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+
+    dataset_creates, _ = transformer.transform_import(tables_with_fields, [])
+
+    dataset_ids: list[str] = []
+    try:
+        existing_names = {
+            ds.name for ds in crud.get_datasets(db, skip=0, limit=10_000)[0]
+        }
+
+        for ds_create in dataset_creates:
+            if ds_create.name in existing_names:
+                warnings.append(f"Dataset '{ds_create.name}' already exists — skipped.")
+                continue
+            created = crud.create_dataset(db, ds_create, autocommit=False)
+            dataset_ids.append(created.id)
+
+        db.commit()
+
+    except Exception as exc:
+        db.rollback()
+        logger.error("SQLite import failed, rolled back: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail="Import failed. All changes have been rolled back.",
+        ) from exc
+
+    return ImportResponse(
+        datasets_created=len(dataset_ids),
+        relationships_created=0,
         dataset_ids=dataset_ids,
         warnings=warnings,
     )
