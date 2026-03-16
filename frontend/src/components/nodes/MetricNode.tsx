@@ -18,6 +18,7 @@ export function MetricNode({ data, selected, id }: NodeProps<Node<MetricData>>) 
 
     return (
         <div
+            data-testid={`metric-node-${id}`}
             className={cn(
                 "group relative flex items-center gap-3 rounded-full border px-4 py-2 transition-all duration-500",
                 "bg-zinc-900/80 backdrop-blur-xl",
@@ -38,6 +39,7 @@ export function MetricNode({ data, selected, id }: NodeProps<Node<MetricData>>) 
             </div>
 
             <button
+                data-testid="node-menu-trigger"
                 onClick={handleMenuClick}
                 className="ml-auto text-zinc-500 hover:text-zinc-300 transition-colors opacity-0 group-hover:opacity-100"
             >

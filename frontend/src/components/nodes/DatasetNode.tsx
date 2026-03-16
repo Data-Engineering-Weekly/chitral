@@ -27,6 +27,7 @@ export function DatasetNode({ data, selected, id }: NodeProps<Node<DatasetData>>
 
     return (
         <div
+            data-testid={`dataset-node-${id}`}
             className={cn(
                 "group relative min-w-[240px] rounded-xl border border-white/10 bg-zinc-900/70 backdrop-blur-xl shadow-2xl transition-all duration-300",
                 selected ? "border-blue-500/50 shadow-[0_0_30px_-5px_theme(colors.blue.500/0.3)]" : "hover:border-white/20"
@@ -46,6 +47,7 @@ export function DatasetNode({ data, selected, id }: NodeProps<Node<DatasetData>>
                     </div>
                 </div>
                 <button
+                    data-testid="node-menu-trigger"
                     onClick={handleMenuClick}
                     className="text-zinc-500 hover:text-zinc-300 transition-colors"
                 >

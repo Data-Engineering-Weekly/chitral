@@ -62,6 +62,51 @@ npm run dev
 
 ---
 
+## E2E Browser Tests (Playwright)
+
+Test specs live in `frontend/e2e/`. Playwright is configured in `frontend/playwright.config.ts` and auto-starts both the backend and frontend dev servers.
+
+### Running E2E Tests
+
+```bash
+make test:e2e
+```
+
+Or from the frontend directory:
+
+```bash
+cd frontend
+npx playwright test
+```
+
+Run in headed mode for debugging:
+
+```bash
+cd frontend
+npx playwright test --headed
+```
+
+### Installing Playwright Browsers
+
+If Chromium is not yet installed locally:
+
+```bash
+cd frontend
+npx playwright install chromium
+```
+
+### Test Structure
+
+- `frontend/e2e/helpers.ts` — shared utilities (`createDataset`, `openContextMenu`, `waitForToast`)
+- `frontend/e2e/canvas.spec.ts` — core canvas interactions (create dataset, search, auto layout)
+- `frontend/e2e/context-menu.spec.ts` — context menu actions (view details, edit metadata, delete)
+
+### Cursor Background Agent
+
+The `browser-tester` agent (`.cursor/agents/browser-tester.md`) runs `make test:e2e` and iteratively fixes failures, following the same pattern as `builder` and `linter`.
+
+---
+
 ## Key Conventions
 
 - Backend virtual environment lives at `backend/.venv`

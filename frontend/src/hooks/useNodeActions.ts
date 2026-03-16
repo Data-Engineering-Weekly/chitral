@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useState, useRef } from 'react';
 import { useReactFlow } from '@xyflow/react';
 import toast from 'react-hot-toast';
 import { useContextMenuStore } from '../stores/contextMenuStore';
@@ -10,6 +10,9 @@ export function useNodeActions() {
     const { nodeId, nodeType, closeMenu } = useContextMenuStore();
     const { setNodes, setEdges } = useReactFlow();
     const { showLineage } = useFocusMode();
+
+    // Capture nodeId for delete so it survives store clears
+    const deleteNodeIdRef = useRef<string | null>(null);
 
     // Modal states
     const [isViewDetailsOpen, setIsViewDetailsOpen] = useState(false);
@@ -90,6 +93,7 @@ export function useNodeActions() {
                 break;
 
             case 'delete':
+                deleteNodeIdRef.current = nodeId;
                 setIsDeleteDialogOpen(true);
                 break;
 
@@ -140,10 +144,10 @@ export function useNodeActions() {
     }, [nodeId, nodeType, closeMenu, showLineage]);
 
     const handleDeleteSuccess = () => {
-        // Remove node from canvas
-        setNodes((nds) => nds.filter((n) => n.id !== nodeId));
-        // Remove associated edges
-        setEdges((eds) => eds.filter((e) => e.source !== nodeId && e.target !== nodeId));
+        const deletedId = deleteNodeIdRef.current;
+        setNodes((nds) => nds.filter((n) => n.id !== deletedId));
+        setEdges((eds) => eds.filter((e) => e.source !== deletedId && e.target !== deletedId));
+        deleteNodeIdRef.current = null;
     };
 
     const handleEditSuccess = () => {
