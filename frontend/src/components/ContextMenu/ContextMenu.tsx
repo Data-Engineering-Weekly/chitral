@@ -85,6 +85,7 @@ export function ContextMenu({ onAction }: ContextMenuProps) {
     return (
         <div
             ref={menuRef}
+            data-testid="context-menu"
             className="fixed z-50 min-w-[200px] bg-zinc-900/95 backdrop-blur-xl border border-white/10 rounded-lg shadow-2xl py-1"
             style={{
                 top: `${position.y}px`,

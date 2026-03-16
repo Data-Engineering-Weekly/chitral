@@ -30,6 +30,9 @@ lint: ## Lint the frontend
 build: ## Build the frontend
 	cd frontend && npm run build
 
+test\:e2e: ## Run browser E2E tests (Playwright)
+	cd frontend && npx playwright test
+
 # -- CI target (clean install + all checks) --
 
 ci: install test lint build ## Run full CI pipeline

@@ -186,7 +186,7 @@ function Flow() {
   }, [setNodes]);
 
   return (
-    <div className="w-screen h-screen bg-zinc-950 relative">
+    <div data-testid="canvas-root" className="w-screen h-screen bg-zinc-950 relative">
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -239,7 +239,7 @@ function Flow() {
         )}
       </div>
 
-      <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-10 flex gap-2 p-1.5 bg-zinc-900/80 backdrop-blur border border-white/10 rounded-full shadow-2xl">
+      <div data-testid="toolbar" className="absolute bottom-8 left-1/2 -translate-x-1/2 z-10 flex gap-2 p-1.5 bg-zinc-900/80 backdrop-blur border border-white/10 rounded-full shadow-2xl">
         <button onClick={() => onLayout('RIGHT')} className="px-4 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 rounded-full transition-all">
           Auto Layout
         </button>
