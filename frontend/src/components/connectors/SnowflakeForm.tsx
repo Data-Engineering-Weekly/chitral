@@ -11,6 +11,7 @@ interface SnowflakeFormProps {
 
 export function SnowflakeForm({ onConnected, onBrowseSchema, isLoading, onTest }: SnowflakeFormProps) {
     const [creds, setCreds] = useState<SnowflakeCredentials>({
+        connector_type: 'snowflake',
         account: '',
         user: '',
         password: '',

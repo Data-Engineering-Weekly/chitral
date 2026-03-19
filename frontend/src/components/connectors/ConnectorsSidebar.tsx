@@ -1,14 +1,18 @@
 import React, { useState } from 'react';
 import { X, Database } from 'lucide-react';
 import { SnowflakeForm } from './SnowflakeForm';
+import { SQLiteForm } from './SQLiteForm';
 import { SchemaPreview } from './SchemaPreview';
 import { ImportConfirmDialog } from './ImportConfirmDialog';
 import {
     useSnowflakeIntrospect,
+    useSQLiteIntrospect,
     type SnowflakeCredentials,
+    type SQLiteCredentials,
     type TableInfo,
 } from '../../hooks/useSnowflakeIntrospect';
 
+type ConnectorType = 'snowflake' | 'sqlite';
 type Step = 'connect' | 'browse' | 'confirm';
 
 interface ConnectorsSidebarProps {
@@ -18,8 +22,9 @@ interface ConnectorsSidebarProps {
 }
 
 export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: ConnectorsSidebarProps) {
+    const [connectorType, setConnectorType] = useState<ConnectorType>('sqlite');
     const [step, setStep] = useState<Step>('connect');
-    const [activeCreds, setActiveCreds] = useState<SnowflakeCredentials | null>(null);
+    const [activeCreds, setActiveCreds] = useState<SnowflakeCredentials | SQLiteCredentials | null>(null);
     const [activeDatabase, setActiveDatabase] = useState('');
     const [activeSchema, setActiveSchema] = useState('');
     const [tables, setTables] = useState<TableInfo[]>([]);
@@ -27,33 +32,58 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
     const [showConfirm, setShowConfirm] = useState(false);
     const [importWarnings, setImportWarnings] = useState<string[]>([]);
 
-    const { testConnection, introspect, importTables, isLoading } = useSnowflakeIntrospect();
+    const snowflake = useSnowflakeIntrospect();
+    const sqlite = useSQLiteIntrospect();
 
-    const handleConnected = (creds: SnowflakeCredentials) => {
+    const isLoading = snowflake.isLoading || sqlite.isLoading;
+
+    // Snowflake flow
+    const handleSnowflakeConnected = (creds: SnowflakeCredentials) => {
         setActiveCreds(creds);
     };
 
-    const handleBrowseSchema = async (creds: SnowflakeCredentials, database: string, schema: string) => {
+    const handleSnowflakeBrowseSchema = async (creds: SnowflakeCredentials, database: string, schema: string) => {
         setActiveCreds(creds);
         setActiveDatabase(database);
         setActiveSchema(schema);
-        const result = await introspect(creds, database, schema);
+        const result = await snowflake.introspect(creds, database, schema);
         setTables(result);
+        setSelectedTables(new Set());
+        setStep('browse');
+    };
+
+    // SQLite flow
+    const handleSQLiteBrowseSchema = async (_creds: SQLiteCredentials, database: string, schema: string, introspectedTables: TableInfo[]) => {
+        setActiveCreds(_creds);
+        setActiveDatabase(database);
+        setActiveSchema(schema);
+        setTables(introspectedTables);
         setSelectedTables(new Set());
         setStep('browse');
     };
 
     const handleImport = async () => {
         if (!activeCreds || selectedTables.size === 0) return;
-        const result = await importTables(
-            activeCreds,
-            [{ database: activeDatabase, schema_name: activeSchema, tables: [...selectedTables] }]
-        );
+
+        let result;
+        if (connectorType === 'sqlite') {
+            result = await sqlite.importTables(
+                activeCreds as SQLiteCredentials,
+                [...selectedTables],
+                activeDatabase,
+                activeSchema,
+            );
+        } else {
+            result = await snowflake.importTables(
+                activeCreds as SnowflakeCredentials,
+                [{ database: activeDatabase, schema_name: activeSchema, tables: [...selectedTables] }],
+            );
+        }
+
         if (result) {
             setShowConfirm(false);
             setImportWarnings(result.warnings);
             onImportSuccess(result.dataset_ids);
-            // Reset state for next use
             setTimeout(() => {
                 setStep('connect');
                 setActiveCreds(null);
@@ -63,6 +93,15 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
                 onClose();
             }, 1500);
         }
+    };
+
+    const handleConnectorTypeChange = (type: ConnectorType) => {
+        setConnectorType(type);
+        setStep('connect');
+        setActiveCreds(null);
+        setTables([]);
+        setSelectedTables(new Set());
+        setImportWarnings([]);
     };
 
     if (!isOpen) return null;
@@ -85,26 +124,53 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
                     </button>
                 </div>
 
+                {/* Connector type tabs */}
+                {step === 'connect' && (
+                    <div className="flex px-5 pt-4 gap-2">
+                        <button
+                            onClick={() => handleConnectorTypeChange('snowflake')}
+                            className={`flex-1 py-2 rounded-lg text-sm font-medium transition-colors ${connectorType === 'snowflake' ? 'bg-[#29B5E8]/15 text-[#29B5E8] border border-[#29B5E8]/30' : 'bg-zinc-800/50 text-zinc-400 border border-zinc-700/50 hover:text-zinc-300'}`}
+                        >
+                            Snowflake
+                        </button>
+                        <button
+                            onClick={() => handleConnectorTypeChange('sqlite')}
+                            className={`flex-1 py-2 rounded-lg text-sm font-medium transition-colors ${connectorType === 'sqlite' ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-zinc-800/50 text-zinc-400 border border-zinc-700/50 hover:text-zinc-300'}`}
+                        >
+                            SQLite
+                        </button>
+                    </div>
+                )}
+
                 {/* Step indicator */}
                 <div className="flex items-center gap-0 px-5 pt-4">
                     {(['connect', 'browse', 'import'] as const).map((s, i) => (
                         <React.Fragment key={s}>
-                            <div className={`flex items-center gap-1.5 ${step === s || (s === 'import' && showConfirm) ? 'text-blue-400' : step === 'browse' && s === 'connect' ? 'text-emerald-400' : 'text-zinc-600'}`}>
+                            <div className={`flex items-center gap-1.5 ${step === s || (s === 'import' && showConfirm) ? (connectorType === 'sqlite' ? 'text-emerald-400' : 'text-blue-400') : step === 'browse' && s === 'connect' ? 'text-emerald-400' : 'text-zinc-600'}`}>
                                 <span className="text-xs font-medium capitalize">{s}</span>
                             </div>
-                            {i < 2 && <span className="text-zinc-700 mx-2 text-xs">›</span>}
+                            {i < 2 && <span className="text-zinc-700 mx-2 text-xs">&rsaquo;</span>}
                         </React.Fragment>
                     ))}
                 </div>
 
                 {/* Content */}
                 <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-                    {step === 'connect' && (
+                    {step === 'connect' && connectorType === 'snowflake' && (
                         <SnowflakeForm
-                            onConnected={handleConnected}
-                            onBrowseSchema={handleBrowseSchema}
-                            isLoading={isLoading}
-                            onTest={testConnection}
+                            onConnected={handleSnowflakeConnected}
+                            onBrowseSchema={handleSnowflakeBrowseSchema}
+                            isLoading={snowflake.isLoading}
+                            onTest={snowflake.testConnection}
+                        />
+                    )}
+
+                    {step === 'connect' && connectorType === 'sqlite' && (
+                        <SQLiteForm
+                            onBrowseSchema={handleSQLiteBrowseSchema}
+                            isLoading={sqlite.isLoading}
+                            onTest={sqlite.testConnection}
+                            onIntrospect={sqlite.introspect}
                         />
                     )}
 
@@ -114,7 +180,7 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
                                 onClick={() => setStep('connect')}
                                 className="text-xs text-zinc-500 hover:text-zinc-300 transition-colors flex items-center gap-1"
                             >
-                                ← Back to credentials
+                                &larr; Back to credentials
                             </button>
 
                             <SchemaPreview
@@ -125,11 +191,10 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
                                 onSelectionChange={setSelectedTables}
                             />
 
-                            {/* Import warnings from previous run */}
                             {importWarnings.length > 0 && (
                                 <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-300 space-y-1">
                                     <p className="font-medium">Import completed with warnings:</p>
-                                    {importWarnings.map((w, i) => <p key={i}>• {w}</p>)}
+                                    {importWarnings.map((w, i) => <p key={i}>&bull; {w}</p>)}
                                 </div>
                             )}
                         </div>
@@ -142,9 +207,9 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
                         <button
                             onClick={() => setShowConfirm(true)}
                             disabled={selectedTables.size === 0 || isLoading}
-                            className="w-full py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors"
+                            className={`w-full py-2.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors ${connectorType === 'sqlite' ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-blue-600 hover:bg-blue-500'}`}
                         >
-                            Import {selectedTables.size > 0 ? `${selectedTables.size} Table${selectedTables.size !== 1 ? 's' : ''}` : 'Tables'} →
+                            Import {selectedTables.size > 0 ? `${selectedTables.size} Table${selectedTables.size !== 1 ? 's' : ''}` : 'Tables'} &rarr;
                         </button>
                     </div>
                 )}
@@ -160,6 +225,7 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
                 isLoading={isLoading}
                 onConfirm={handleImport}
                 onCancel={() => setShowConfirm(false)}
+                connectorType={connectorType}
             />
         </>
     );

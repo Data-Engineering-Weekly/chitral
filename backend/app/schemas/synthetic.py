@@ -18,6 +18,12 @@ class TableSynthesisConfig(BaseModel):
 
 
 def _credential_discriminator(v: dict | BaseModel) -> str:
+    """Return the discriminator tag for a polymorphic credentials payload.
+
+    Pydantic calls this with either a raw dict (during deserialization) or a
+    model instance (during validation) to decide which concrete credential
+    type to instantiate.  Defaults to ``"snowflake"`` when the key is absent.
+    """
     if isinstance(v, dict):
         return v.get("connector_type", "snowflake")
     return getattr(v, "connector_type", "snowflake")
@@ -60,6 +66,10 @@ class SynthesisStatusResponse(BaseModel):
     error: str | None = None                 # available when failed
 
 
-# Resolve forward references for SynthesisRequest.credentials
-from app.schemas.connector import SnowflakeCredentials, SQLiteCredentials  # noqa: E402
+# Deferred import: SnowflakeCredentials and SQLiteCredentials are defined in
+# connector.py which itself imports from this module.  Importing here (after
+# all classes are defined) and calling model_rebuild() lets Pydantic resolve
+# the forward references used in ConnectorCredentials without a circular
+# import at module load time.
+from app.schemas.connector import SnowflakeCredentials, SQLiteCredentials  # noqa: E402, F811
 SynthesisRequest.model_rebuild()

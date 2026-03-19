@@ -9,7 +9,6 @@ import {
   MarkerType,
   useNodesState,
   useEdgesState,
-  addEdge,
   useReactFlow,
   type Node,
   type Edge,
@@ -32,16 +31,24 @@ import { useLayout } from './hooks/useLayout';
 import { usePersistence } from './hooks/usePersistence';
 import { useNodeActions } from './hooks/useNodeActions';
 import { ConnectorsSidebar } from './components/connectors/ConnectorsSidebar';
+import { SynthesisPanel } from './components/SynthesisPanel';
+import { RelationshipDialog, type ColumnPair } from './components/RelationshipDialog';
+import { RelationshipDetailsDialog } from './components/RelationshipDetailsDialog';
+import { RelationshipEdge } from './components/edges/RelationshipEdge';
 
 const nodeTypes = {
   dataset: DatasetNode,
   metric: MetricNode,
 } as const;
 
+const edgeTypes = {
+  relationship: RelationshipEdge,
+} as const;
+
 const defaultEdgeOptions = {
   animated: true,
   style: { stroke: '#71717a', strokeWidth: 1.5 },
-  type: 'smoothstep',
+  type: 'relationship',
   markerEnd: { type: MarkerType.ArrowClosed, color: '#71717a' },
 };
 
@@ -53,8 +60,11 @@ function Flow() {
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
   const [isDatasetModalOpen, setIsDatasetModalOpen] = React.useState(false);
   const [isConnectorSidebarOpen, setIsConnectorSidebarOpen] = React.useState(false);
+  const [isSynthesisPanelOpen, setIsSynthesisPanelOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState('');
   const [focusFieldIndex, setFocusFieldIndex] = React.useState<number | undefined>(undefined);
+  const [pendingConnection, setPendingConnection] = React.useState<Connection | null>(null);
+  const [selectedEdge, setSelectedEdge] = React.useState<Edge | null>(null);
   const { onLayout } = useLayout();
   const { fitView } = useReactFlow();
   const {
@@ -133,7 +143,92 @@ function Flow() {
 
   const onConnect = React.useCallback(
     (connection: Connection) => {
-      setEdges((eds) => addEdge(connection, eds));
+      setPendingConnection(connection);
+    },
+    []
+  );
+
+  React.useEffect(() => {
+    if (import.meta.env.DEV) {
+      (window as unknown as Record<string, unknown>).__testTriggerConnect = (source: string, target: string) => {
+        setPendingConnection({ source, target, sourceHandle: null, targetHandle: null });
+      };
+    }
+    return () => { delete (window as unknown as Record<string, unknown>).__testTriggerConnect; };
+  }, []);
+
+  const handleRelationshipConfirm = React.useCallback(
+    async (connection: Connection, relationshipType: string, columnPairs: ColumnPair[]) => {
+      const joinKey = columnPairs.find((cp) => cp.role === 'join_key');
+      if (!joinKey) return;
+
+      const sourceHandle = `col-${joinKey.sourceColumn}-source`;
+      const targetHandle = `col-${joinKey.targetColumn}-target`;
+
+      let relId: string | null = null;
+      try {
+        const res = await fetch('http://localhost:8000/api/relationships', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sourceId: connection.source,
+            targetId: connection.target,
+            sourceHandle,
+            targetHandle,
+            relationshipType,
+            columnPairs: columnPairs.map((cp) => ({
+              source_column: cp.sourceColumn,
+              target_column: cp.targetColumn,
+              role: cp.role,
+            })),
+          }),
+        });
+        if (res.ok) {
+          const created = await res.json();
+          relId = created.id;
+        }
+      } catch (err) {
+        console.error('Failed to persist relationship:', err);
+      }
+
+      const newEdge: Edge = {
+        id: relId ?? `edge-${connection.source}-${connection.target}`,
+        source: connection.source!,
+        target: connection.target!,
+        sourceHandle,
+        targetHandle,
+        data: {
+          relationshipType,
+          columnPairs: columnPairs.map((cp) => ({
+            source_column: cp.sourceColumn,
+            target_column: cp.targetColumn,
+            role: cp.role,
+          })),
+        },
+      };
+      setEdges((eds) => [...eds, newEdge]);
+      setPendingConnection(null);
+    },
+    [setEdges]
+  );
+
+  const onEdgeClick = React.useCallback(
+    (_event: React.MouseEvent, edge: Edge) => {
+      setSelectedEdge(edge);
+    },
+    []
+  );
+
+  const handleDeleteRelationship = React.useCallback(
+    async (edgeId: string) => {
+      try {
+        await fetch(`http://localhost:8000/api/relationships/${edgeId}`, {
+          method: 'DELETE',
+        });
+      } catch (err) {
+        console.error('Failed to delete relationship:', err);
+      }
+      setEdges((eds) => eds.filter((e) => e.id !== edgeId));
     },
     [setEdges]
   );
@@ -193,7 +288,9 @@ function Flow() {
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
+        onEdgeClick={onEdgeClick}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
         defaultEdgeOptions={defaultEdgeOptions}
         connectionMode={ConnectionMode.Loose}
         fitView
@@ -248,8 +345,12 @@ function Flow() {
           + Add Dataset
         </button>
         <div className="w-px bg-white/10 my-1" />
-        <button onClick={() => setIsConnectorSidebarOpen(true)} className="px-4 py-2 text-xs font-medium text-[#29B5E8] hover:bg-[#29B5E8]/10 rounded-full transition-all flex items-center gap-1.5">
-          ❄ Connect
+        <button onClick={() => setIsConnectorSidebarOpen(true)} className="px-4 py-2 text-xs font-medium text-blue-400 hover:bg-blue-500/10 rounded-full transition-all flex items-center gap-1.5">
+          Connect Source
+        </button>
+        <div className="w-px bg-white/10 my-1" />
+        <button onClick={() => setIsSynthesisPanelOpen(true)} className="px-4 py-2 text-xs font-medium text-purple-400 hover:bg-purple-500/10 rounded-full transition-all flex items-center gap-1.5">
+          Synthesize
         </button>
       </div>
 
@@ -263,13 +364,37 @@ function Flow() {
       {/* Context Menu */}
       <ContextMenu onAction={handleAction} />
 
-      {/* Snowflake Connector Sidebar */}
+      {/* Connector Sidebar */}
       <ConnectorsSidebar
         isOpen={isConnectorSidebarOpen}
         onClose={() => setIsConnectorSidebarOpen(false)}
         onImportSuccess={() => {
           // usePersistence will reload nodes from backend on next tick
         }}
+      />
+
+      {/* Synthesis Panel */}
+      <SynthesisPanel
+        isOpen={isSynthesisPanelOpen}
+        onClose={() => setIsSynthesisPanelOpen(false)}
+      />
+
+      {/* Relationship Configuration Dialog */}
+      <RelationshipDialog
+        isOpen={pendingConnection !== null}
+        onClose={() => setPendingConnection(null)}
+        onConfirm={handleRelationshipConfirm}
+        pendingConnection={pendingConnection}
+        nodes={nodes}
+      />
+
+      {/* Relationship Details Dialog (click on edge) */}
+      <RelationshipDetailsDialog
+        isOpen={selectedEdge !== null}
+        onClose={() => setSelectedEdge(null)}
+        onDelete={handleDeleteRelationship}
+        edge={selectedEdge}
+        nodes={nodes}
       />
 
       {/* Action Modals */}

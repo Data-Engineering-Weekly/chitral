@@ -1,16 +1,27 @@
 """
 Abstract base classes for all data warehouse connectors.
 
-Two independent abstractions:
-- BaseConnector     — schema introspection (tables, columns)
-- BaseRelationshipInferrer — relationship discovery from query logs
+Three independent abstractions:
+- BaseConnector             — schema introspection (tables, columns)
+- BaseRelationshipInferrer  — relationship discovery from query logs
+- BaseSynthesizer           — synthetic data generation
 
 Keeping them separate allows mix-and-match:
-  e.g. SnowflakeConnector + SnowflakeRelationshipInferrer today,
-       BigQueryConnector   + BigQueryRelationshipInferrer tomorrow.
+  e.g. SnowflakeConnector + SnowflakeRelationshipInferrer + SDVSynthesizer today,
+       BigQueryConnector   + BigQueryRelationshipInferrer  + REaLTabSynthesizer tomorrow.
 """
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+import pandas as pd
+
+if TYPE_CHECKING:
+    from app.connectors.snowflake.profiler import TableProfile
+    from app.connectors.snowflake.sampler import TableSample
+    from app.models import Dataset, Relationship
 
 
 # ---------------------------------------------------------------------------
@@ -128,5 +139,65 @@ class BaseRelationshipInferrer(ABC):
         """
         Parse fetched query logs, extract JOIN patterns, compute confidence scores,
         and return inferred relationships above min_confidence threshold.
+        """
+        ...
+
+
+# ---------------------------------------------------------------------------
+# SynthesisResult — shared output type
+# ---------------------------------------------------------------------------
+
+@dataclass
+class SynthesisResult:
+    """Output from a synthesizer's ``generate()`` method."""
+    tables: dict[str, pd.DataFrame]        # table_name → generated synthetic DataFrame
+    quality_score: float                    # 0–100, from quality evaluation
+    diagnostic_warnings: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# BaseSynthesizer — synthetic data generation
+# ---------------------------------------------------------------------------
+
+class BaseSynthesizer(ABC):
+    """Abstract interface for multi-table synthetic data generators.
+
+    Concrete implementations (e.g. ``SDVSynthesizer``) translate profiled
+    metadata + sampled rows into synthetic DataFrames.  The API layer and
+    orchestration code depend only on this interface, making it possible to
+    swap synthesis engines without touching the rest of the pipeline.
+
+    Lifecycle:
+        1. ``__init__`` — receive dataset/relationship metadata and profiles.
+        2. ``train``    — fit the model on real-data samples.
+        3. ``generate`` — produce synthetic DataFrames.
+    """
+
+    @abstractmethod
+    def __init__(
+        self,
+        datasets: list[Dataset],
+        relationships: list[Relationship],
+        profiles: list[TableProfile] | None = None,
+    ) -> None: ...
+
+    @abstractmethod
+    def train(self, samples: list[TableSample]) -> None:
+        """Fit the model on real-data samples.
+
+        Implementations should delete / free the sample data after fitting
+        to uphold the privacy guarantee (real rows are never retained).
+        """
+        ...
+
+    @abstractmethod
+    def generate(self, scale: float = 1.0) -> SynthesisResult:
+        """Produce synthetic DataFrames at the given scale.
+
+        Args:
+            scale: Multiplier relative to training set size (1.0 = same count).
+
+        Returns:
+            SynthesisResult with tables, quality score, and any warnings.
         """
         ...

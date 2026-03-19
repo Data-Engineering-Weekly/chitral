@@ -23,6 +23,10 @@ class Relationship(Base):
     source_column = Column(String)               # join column on the source table
     target_column = Column(String)               # join column on the target table
 
+    # Structured column pairs: [{source_column, target_column, role}]
+    # role is "join_key" (FK for SDV) or "constraint" (co-match enforced post-synthesis)
+    column_pairs = Column(JSON, default=list)
+
     # Metadata
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -40,6 +44,7 @@ class Relationship(Base):
             "connector_source": self.connector_source,
             "source_column": self.source_column,
             "target_column": self.target_column,
+            "column_pairs": self.column_pairs or [],
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
 

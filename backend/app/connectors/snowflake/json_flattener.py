@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -264,7 +265,6 @@ def flatten_json_column(df: pd.DataFrame, schema: JsonColumnSchema) -> pd.DataFr
     parsed = df[col].apply(_safe_parse_json)
     normalized = pd.json_normalize(parsed)
 
-    key_paths_in_schema = {fi.key_path for fi in schema.fields}
     type_map = {fi.key_path: fi.value_type for fi in schema.fields}
 
     for fi in schema.fields:
@@ -281,7 +281,8 @@ def flatten_json_column(df: pd.DataFrame, schema: JsonColumnSchema) -> pd.DataFr
 
 
 def _safe_parse_json(val: Any) -> dict:
-    if val is None or (isinstance(val, float) and pd.isna(val)):
+    """Parse a cell value into a dict, returning ``{}`` for any unparseable input."""
+    if _is_na(val):
         return {}
     if isinstance(val, dict):
         return val
@@ -295,22 +296,26 @@ def _safe_parse_json(val: Any) -> dict:
 
 
 def _cast_virtual_column(series: pd.Series, value_type: str) -> pd.Series:
+    """Cast a virtual column's Series to the appropriate pandas dtype."""
     if value_type == "number":
         return pd.to_numeric(series, errors="coerce")
     if value_type == "boolean":
         return series.map(_to_bool)
-    # "string" or "mixed" → object dtype
     return series.astype(object).where(series.notna(), other=pd.NA)
 
 
 def _to_bool(val: Any) -> Any:
-    if val is None or (isinstance(val, float) and pd.isna(val)):
+    """Convert a scalar value to bool, returning ``pd.NA`` for missing values."""
+    if _is_na(val):
         return pd.NA
     if isinstance(val, bool):
         return val
     if isinstance(val, str):
         return val.lower() in ("true", "1", "yes")
-    return bool(val)
+    try:
+        return bool(val)
+    except (ValueError, TypeError):
+        return pd.NA
 
 
 # ---------------------------------------------------------------------------
@@ -336,9 +341,7 @@ def reconstruct_json_column(df: pd.DataFrame, schema: JsonColumnSchema) -> pd.Da
         obj: dict[str, Any] = {}
         for vcol in vcols:
             val = row[vcol]
-            if val is None or (isinstance(val, float) and pd.isna(val)):
-                continue
-            if isinstance(val, pd.api.types.CategoricalDtype) or pd.isna(val):
+            if _is_na(val):
                 continue
 
             suffix = vcol[len(prefix):]
@@ -356,19 +359,41 @@ def reconstruct_json_column(df: pd.DataFrame, schema: JsonColumnSchema) -> pd.Da
 
 def _coerce_for_json(val: Any, value_type: str) -> Any:
     """Ensure values are JSON-serializable with correct types."""
+    if _is_na(val):
+        return None
     if value_type == "number":
         try:
             f = float(val)
-            return int(f) if f == int(f) else f
-        except (ValueError, TypeError):
+            return int(f) if f.is_integer() and not (math.isinf(f) or math.isnan(f)) else f
+        except (ValueError, TypeError, OverflowError):
             return str(val)
     if value_type == "boolean":
         if isinstance(val, bool):
             return val
         if isinstance(val, str):
             return val.lower() in ("true", "1", "yes")
-        return bool(val)
+        try:
+            return bool(val)
+        except (ValueError, TypeError):
+            return None
     return str(val)
+
+
+def _is_na(val: Any) -> bool:
+    """Check whether *val* represents a missing value.
+
+    Handles ``None``, ``pd.NA``, ``np.nan``, and ``float('nan')``.
+    Returns ``False`` for non-scalar types (str, bytes, dict, list) so that
+    empty strings or empty containers are not mistaken for missing data.
+    """
+    if val is None or val is pd.NA:
+        return True
+    if isinstance(val, (str, bytes, dict, list)):
+        return False
+    try:
+        return bool(pd.isna(val))
+    except (ValueError, TypeError):
+        return False
 
 
 def _set_nested(obj: dict, dotted_path: str, value: Any) -> None:

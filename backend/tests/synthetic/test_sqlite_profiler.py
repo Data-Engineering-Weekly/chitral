@@ -230,6 +230,60 @@ class TestSQLiteProfiler:
         field_paths = [f.key_path for f in js.fields]
         assert any("event_type" in p for p in field_paths)
 
+    def test_non_numeric_float_column_falls_back_to_varchar(self, tmp_path):
+        """REAL/FLOAT columns containing strings should be reclassified as VARCHAR."""
+        db_path = str(tmp_path / "mistyped.db")
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE users (email REAL, score REAL)")
+        conn.executemany(
+            "INSERT INTO users VALUES (?, ?)",
+            [
+                ("alice@example.com", 95.5),
+                ("bob@example.com", 87.3),
+                ("carol@example.com", 72.0),
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        config = SQLiteConfig(db_path=db_path)
+        profiler = SQLiteProfiler(config)
+        profile = profiler.profile_table("main", "main", "users")
+
+        email_col = profile.get_column("email")
+        assert email_col is not None
+        assert email_col.data_type == "VARCHAR"
+        assert email_col.min_value is None
+        assert email_col.max_value is None
+
+        score_col = profile.get_column("score")
+        assert score_col is not None
+        assert score_col.data_type == "FLOAT"
+        assert score_col.min_value == pytest.approx(72.0)
+        assert score_col.max_value == pytest.approx(95.5)
+
+    def test_non_numeric_fallback_gets_categorical_profiling(self, tmp_path):
+        """After reclassification, the column should get categorical top_categories."""
+        db_path = str(tmp_path / "fallback_cat.db")
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE items (status REAL)")
+        conn.executemany(
+            "INSERT INTO items VALUES (?)",
+            [("active",), ("active",), ("inactive",), ("pending",)],
+        )
+        conn.commit()
+        conn.close()
+
+        config = SQLiteConfig(db_path=db_path)
+        profiler = SQLiteProfiler(config)
+        profile = profiler.profile_table("main", "main", "items")
+
+        status_col = profile.get_column("status")
+        assert status_col is not None
+        assert status_col.data_type == "VARCHAR"
+        assert len(status_col.top_categories) > 0
+        assert status_col.top_categories[0] == "active"
+
     def test_empty_table(self, tmp_path):
         db_path = str(tmp_path / "empty.db")
         conn = sqlite3.connect(db_path)
