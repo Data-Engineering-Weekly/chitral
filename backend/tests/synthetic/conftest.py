@@ -27,6 +27,8 @@ def _make_sdv_stub() -> None:
     sdv_metadata = types.ModuleType("sdv.metadata")
     MockMultiTableMetadata = MagicMock(name="MultiTableMetadata")
     sdv_metadata.MultiTableMetadata = MockMultiTableMetadata
+    MockMetadata = MagicMock(name="Metadata")
+    sdv_metadata.Metadata = MockMetadata
     sdv.metadata = sdv_metadata
 
     # sdv.multi_table
@@ -42,6 +44,11 @@ def _make_sdv_stub() -> None:
     sdv_constraints.FixedNullRatio = MagicMock(name="FixedNullRatio")
     sdv.constraints = sdv_constraints
 
+    # sdv.cag (Constraint-Augmented Generation)
+    sdv_cag = types.ModuleType("sdv.cag")
+    sdv_cag.FixedCombinations = MagicMock(name="FixedCombinations")
+    sdv.cag = sdv_cag
+
     # sdv.evaluation.multi_table
     sdv_evaluation = types.ModuleType("sdv.evaluation")
     sdv_evaluation_multi = types.ModuleType("sdv.evaluation.multi_table")
@@ -56,8 +63,18 @@ def _make_sdv_stub() -> None:
     sys.modules.setdefault("sdv.metadata", sdv_metadata)
     sys.modules.setdefault("sdv.multi_table", sdv_multi_table)
     sys.modules.setdefault("sdv.constraints", sdv_constraints)
+    sys.modules.setdefault("sdv.cag", sdv_cag)
     sys.modules.setdefault("sdv.evaluation", sdv_evaluation)
     sys.modules.setdefault("sdv.evaluation.multi_table", sdv_evaluation_multi)
+
+    # sdv.utils
+    sdv_utils = types.ModuleType("sdv.utils")
+    sdv_utils.drop_unknown_references = MagicMock(
+        name="drop_unknown_references",
+        side_effect=lambda data, metadata, **kwargs: data,
+    )
+    sdv.utils = sdv_utils
+    sys.modules.setdefault("sdv.utils", sdv_utils)
 
     # Also stub snowflake.connector (only needed for integration tests)
     if "snowflake" not in sys.modules:

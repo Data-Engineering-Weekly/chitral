@@ -3,6 +3,17 @@ from typing import Optional
 from datetime import datetime
 
 
+class ColumnPairSchema(BaseModel):
+    """A single column mapping between source and target tables."""
+    source_column: str
+    target_column: str
+    role: str = Field(
+        default="join_key",
+        pattern="^(join_key|constraint)$",
+        description='"join_key" → SDV foreign key; "constraint" → co-match enforced post-synthesis',
+    )
+
+
 class RelationshipCreate(BaseModel):
     """Schema for creating a new relationship (manual or connector-inferred)."""
     id: Optional[str] = None
@@ -16,12 +27,18 @@ class RelationshipCreate(BaseModel):
         pattern="^(one_to_one|one_to_many|many_to_many)?$",
     )
 
+    # Structured column pairs (preferred over legacy source_column/target_column)
+    column_pairs: list[ColumnPairSchema] = Field(
+        default_factory=list,
+        alias="columnPairs",
+    )
+
     # Connector-inferred fields (optional — NULL for manually drawn edges)
     confidence: Optional[float] = None
     is_inferred: bool = False
     connector_source: Optional[str] = None   # 'snowflake', 'bigquery', etc.
-    source_column: Optional[str] = None      # column on source table used in the JOIN
-    target_column: Optional[str] = None      # column on target table used in the JOIN
+    source_column: Optional[str] = None      # legacy: column on source table
+    target_column: Optional[str] = None      # legacy: column on target table
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -34,6 +51,7 @@ class RelationshipResponse(BaseModel):
     source_handle: Optional[str]
     target_handle: Optional[str]
     relationship_type: Optional[str]
+    column_pairs: list[ColumnPairSchema] = Field(default_factory=list)
     confidence: Optional[float]
     is_inferred: bool
     connector_source: Optional[str]

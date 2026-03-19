@@ -5,15 +5,21 @@ Works with any SQLite database. When the database was populated by
 import_csv_to_sqlite.py, the optional _synthlayer_column_types metadata table
 provides original Snowflake data types; otherwise SQLite type affinities are
 mapped to SynthLayer canonical types.
+
+TEXT columns that contain valid JSON are auto-detected and reported as VARIANT.
 """
 from __future__ import annotations
 
+import json
+import logging
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from app.connectors.base import BaseConnector, ConnectorError, FieldInfo, TableInfo
+
+logger = logging.getLogger(__name__)
 
 _META_TABLE = "_synthlayer_column_types"
 
@@ -126,7 +132,7 @@ class SQLiteConnector(BaseConnector):
         try:
             rows = conn.execute(
                 "SELECT name FROM sqlite_master "
-                "WHERE type='table' AND name NOT LIKE '_%' "
+                "WHERE type='table' AND name NOT LIKE '\\_%' ESCAPE '\\' "
                 "ORDER BY name"
             ).fetchall()
 
@@ -158,6 +164,7 @@ class SQLiteConnector(BaseConnector):
 
             meta_types = self._get_meta_types(conn, table)
 
+            text_cols: list[str] = []
             fields: list[FieldInfo] = []
             for row in pragma_rows:
                 col_name = row[1]
@@ -174,6 +181,8 @@ class SQLiteConnector(BaseConnector):
                     data_type = _map_sqlite_type(raw_type)
                     is_pk = is_pk_pragma
                     is_nullable = not not_null
+                    if data_type == "VARCHAR":
+                        text_cols.append(col_name)
 
                 fields.append(FieldInfo(
                     name=col_name,
@@ -181,6 +190,52 @@ class SQLiteConnector(BaseConnector):
                     is_nullable=is_nullable,
                     is_primary_key=is_pk,
                 ))
+
+            if text_cols and not meta_types:
+                json_cols = _detect_json_columns(conn, table, text_cols)
+                for f in fields:
+                    if f.name in json_cols:
+                        f.data_type = "VARIANT"
+
             return fields
         finally:
             conn.close()
+
+
+def _detect_json_columns(
+    conn: sqlite3.Connection,
+    table: str,
+    text_columns: list[str],
+    sample_size: int = 20,
+    threshold: float = 0.8,
+) -> set[str]:
+    """Sample rows from TEXT columns and return names that contain valid JSON."""
+    detected: set[str] = set()
+    for col_name in text_columns:
+        safe = f'"{col_name}"'
+        try:
+            rows = conn.execute(
+                f"SELECT {safe} FROM \"{table}\" "
+                f"WHERE {safe} IS NOT NULL AND {safe} != '' "
+                f"LIMIT {sample_size}",
+            ).fetchall()
+        except Exception:  # noqa: BLE001
+            continue
+        if not rows:
+            continue
+        json_count = 0
+        for (val,) in rows:
+            s = str(val).strip()
+            if s and s[0] in ('{', '['):
+                try:
+                    json.loads(s)
+                    json_count += 1
+                except (json.JSONDecodeError, ValueError):
+                    pass
+        if json_count / len(rows) >= threshold:
+            detected.add(col_name)
+            logger.info(
+                "Auto-detected JSON column: %s.%s (%d/%d sampled rows are valid JSON)",
+                table, col_name, json_count, len(rows),
+            )
+    return detected

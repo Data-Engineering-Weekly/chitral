@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.database import get_db, init_db
 from app.api import datasets, metrics, relationships, connectors, synthetic
 from app.crud import crud
+from app.models import Relationship
 from app.schemas import DatasetCreate, DatasetUpdate, FieldSchema, MetricCreate, MetricUpdate, RelationshipCreate
 
 @asynccontextmanager
@@ -157,14 +158,19 @@ async def get_spec_legacy(db: Session = Depends(get_db)):
             }
         })
     
-    # Convert relationships to React Flow edges
+    # Convert relationships to React Flow edges, including metadata
+    # so the frontend can display relationship type and column details.
     edges = [
         {
             "id": rel.id,
             "source": rel.source_id,
             "target": rel.target_id,
             "sourceHandle": rel.source_handle,
-            "targetHandle": rel.target_handle
+            "targetHandle": rel.target_handle,
+            "data": {
+                "relationshipType": rel.relationship_type,
+                "columnPairs": rel.column_pairs or [],
+            },
         }
         for rel in relationships_list
     ]
@@ -284,9 +290,15 @@ async def save_spec_legacy(data: dict, db: Session = Depends(get_db)):
                 )
                 crud.create_relationship(db, rel_data)
         
-        # Delete relationships that were removed
+        # Only delete relationships that were removed from the canvas AND
+        # are not API-created relationships with column_pairs metadata.
+        # This prevents the debounced save from wiping rich relationships
+        # that haven't yet appeared as React Flow edges.
         for rel_id in existing_relationship_ids:
             if rel_id not in current_relationship_ids:
+                existing_rel = db.query(Relationship).filter(Relationship.id == rel_id).first()
+                if existing_rel and existing_rel.column_pairs:
+                    continue
                 crud.delete_relationship(db, rel_id)
         
         return {

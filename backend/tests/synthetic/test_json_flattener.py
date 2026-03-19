@@ -16,7 +16,11 @@ from app.connectors.snowflake.json_flattener import (
     JsonColumnSchema,
     JsonFieldInfo,
     VIRTUAL_COL_SEPARATOR,
+    _coerce_for_json,
+    _is_na,
+    _safe_parse_json,
     _set_nested,
+    _to_bool,
     discover_json_schema,
     flatten_json_column,
     reconstruct_json_column,
@@ -625,6 +629,185 @@ class TestSetNested:
         _set_nested(obj, "utm.source", "google")
         _set_nested(obj, "utm.medium", "cpc")
         assert obj == {"utm": {"source": "google", "medium": "cpc"}}
+
+
+# ===========================================================================
+# Type-safety helper tests
+# ===========================================================================
+
+class TestIsNa:
+    """Tests for the _is_na helper that must handle all NA variants."""
+
+    def test_none(self):
+        assert _is_na(None) is True
+
+    def test_pd_na(self):
+        assert _is_na(pd.NA) is True
+
+    def test_float_nan(self):
+        assert _is_na(float("nan")) is True
+
+    def test_numpy_nan(self):
+        import numpy as np
+        assert _is_na(np.nan) is True
+
+    def test_zero_is_not_na(self):
+        assert _is_na(0) is False
+
+    def test_false_is_not_na(self):
+        assert _is_na(False) is False
+
+    def test_empty_string_is_not_na(self):
+        assert _is_na("") is False
+
+    def test_empty_dict_is_not_na(self):
+        assert _is_na({}) is False
+
+    def test_empty_list_is_not_na(self):
+        assert _is_na([]) is False
+
+    def test_list_of_values_is_not_na(self):
+        assert _is_na([1, 2, 3]) is False
+
+
+class TestToBool:
+    """Tests for _to_bool with various NA and non-NA inputs."""
+
+    def test_pd_na_returns_pd_na(self):
+        assert _to_bool(pd.NA) is pd.NA
+
+    def test_none_returns_pd_na(self):
+        assert _to_bool(None) is pd.NA
+
+    def test_float_nan_returns_pd_na(self):
+        result = _to_bool(float("nan"))
+        assert pd.isna(result)
+
+    def test_true(self):
+        assert _to_bool(True) is True
+
+    def test_false(self):
+        assert _to_bool(False) is False
+
+    def test_string_true(self):
+        assert _to_bool("true") is True
+
+    def test_string_yes(self):
+        assert _to_bool("yes") is True
+
+    def test_string_false(self):
+        assert _to_bool("false") is False
+
+    def test_string_zero(self):
+        assert _to_bool("0") is False
+
+    def test_int_one(self):
+        assert _to_bool(1) is True
+
+
+class TestSafeParseJson:
+    """Tests for _safe_parse_json with NA and edge-case inputs."""
+
+    def test_pd_na_returns_empty_dict(self):
+        assert _safe_parse_json(pd.NA) == {}
+
+    def test_none_returns_empty_dict(self):
+        assert _safe_parse_json(None) == {}
+
+    def test_nan_returns_empty_dict(self):
+        assert _safe_parse_json(float("nan")) == {}
+
+    def test_valid_json_object(self):
+        assert _safe_parse_json('{"a": 1}') == {"a": 1}
+
+    def test_json_array_returns_empty_dict(self):
+        assert _safe_parse_json("[1, 2, 3]") == {}
+
+    def test_invalid_json_returns_empty_dict(self):
+        assert _safe_parse_json("not json") == {}
+
+    def test_dict_passthrough(self):
+        d = {"key": "value"}
+        assert _safe_parse_json(d) is d
+
+    def test_integer_returns_empty_dict(self):
+        assert _safe_parse_json(42) == {}
+
+
+class TestCoerceForJson:
+    """Tests for _coerce_for_json with NA and edge-case inputs."""
+
+    def test_pd_na_returns_none(self):
+        assert _coerce_for_json(pd.NA, "string") is None
+        assert _coerce_for_json(pd.NA, "number") is None
+        assert _coerce_for_json(pd.NA, "boolean") is None
+
+    def test_number_integer(self):
+        assert _coerce_for_json(42.0, "number") == 42
+
+    def test_number_float(self):
+        assert _coerce_for_json(3.14, "number") == 3.14
+
+    def test_number_inf(self):
+        import math
+        result = _coerce_for_json(float("inf"), "number")
+        assert math.isinf(result)
+
+    def test_number_unparseable(self):
+        assert _coerce_for_json("not_a_number", "number") == "not_a_number"
+
+    def test_boolean_true(self):
+        assert _coerce_for_json(True, "boolean") is True
+
+    def test_boolean_string_true(self):
+        assert _coerce_for_json("true", "boolean") is True
+
+    def test_boolean_string_no(self):
+        assert _coerce_for_json("no", "boolean") is False
+
+    def test_string_passthrough(self):
+        assert _coerce_for_json("hello", "string") == "hello"
+
+
+class TestFlattenWithNaValues:
+    """Verify flatten_json_column handles pd.NA in boolean virtual columns."""
+
+    def test_boolean_column_with_pd_na(self):
+        schema = _make_schema(fields=[
+            JsonFieldInfo(key_path="is_mobile", value_type="boolean",
+                          presence_rate=0.5, distinct_count=2),
+        ])
+        df = pd.DataFrame({
+            "id": [1, 2, 3],
+            "properties": [
+                '{"is_mobile": true}',
+                '{}',
+                '{"is_mobile": false}',
+            ],
+        })
+        result = flatten_json_column(df, schema)
+        assert result["properties__is_mobile"].iloc[0] == True  # noqa: E712
+        assert result["properties__is_mobile"].iloc[2] == False  # noqa: E712
+        assert pd.isna(result["properties__is_mobile"].iloc[1])
+
+
+class TestReconstructWithNaValues:
+    """Verify reconstruct_json_column handles pd.NA without crashing."""
+
+    def test_na_values_omitted_from_output(self):
+        schema = _make_schema(fields=[
+            JsonFieldInfo(key_path="browser", value_type="string",
+                          presence_rate=0.9, distinct_count=10),
+        ])
+        df = pd.DataFrame({
+            "id": [1, 2],
+            "properties__browser": ["Chrome", pd.NA],
+        })
+        result = reconstruct_json_column(df, schema)
+        row0 = json.loads(result["properties"].iloc[0])
+        assert row0["browser"] == "Chrome"
+        # All-NA rows produce None, which pandas stores as NaN
+        assert pd.isna(result["properties"].iloc[1])
 
 
 class TestVirtualColNaming:

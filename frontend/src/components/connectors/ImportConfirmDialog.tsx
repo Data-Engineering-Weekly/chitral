@@ -10,6 +10,7 @@ interface ImportConfirmDialogProps {
     isLoading: boolean;
     onConfirm: () => void;
     onCancel: () => void;
+    connectorType?: 'snowflake' | 'sqlite';
 }
 
 export function ImportConfirmDialog({
@@ -21,10 +22,12 @@ export function ImportConfirmDialog({
     isLoading,
     onConfirm,
     onCancel,
+    connectorType = 'snowflake',
 }: ImportConfirmDialogProps) {
     if (!isOpen) return null;
 
     const selected = tables.filter(t => selectedTables.has(t.name));
+    const isSQLite = connectorType === 'sqlite';
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -47,9 +50,11 @@ export function ImportConfirmDialog({
                     ))}
                 </div>
 
-                {/* Relationship inference note */}
-                <div className="p-3 rounded-lg bg-blue-500/10 border border-blue-500/20 text-xs text-blue-300">
-                    ❄ Relationships will be inferred from the last 30 days of query history (JOIN patterns).
+                {/* Info note */}
+                <div className={`p-3 rounded-lg text-xs ${isSQLite ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-300' : 'bg-blue-500/10 border border-blue-500/20 text-blue-300'}`}>
+                    {isSQLite
+                        ? 'Tables will be imported from the local SQLite database. Column types are inferred from schema metadata.'
+                        : 'Relationships will be inferred from the last 30 days of query history (JOIN patterns).'}
                 </div>
 
                 {/* Buttons */}
@@ -64,7 +69,7 @@ export function ImportConfirmDialog({
                     <button
                         onClick={onConfirm}
                         disabled={isLoading || selected.length === 0}
-                        className="flex-1 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-medium transition-colors flex items-center justify-center gap-2"
+                        className={`flex-1 py-2.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-medium transition-colors flex items-center justify-center gap-2 ${isSQLite ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-blue-600 hover:bg-blue-500'}`}
                     >
                         {isLoading ? <Loader2 size={14} className="animate-spin" /> : null}
                         Import to Canvas

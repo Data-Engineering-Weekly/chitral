@@ -86,7 +86,12 @@ class SQLiteProfiler:
     def _get_column_types(
         self, conn: sqlite3.Connection, table: str,
     ) -> dict[str, str]:
-        """Return {col_name: data_type} from metadata or PRAGMA."""
+        """Return {col_name: data_type} from metadata or PRAGMA.
+
+        When no metadata table exists and a TEXT column appears to contain JSON
+        (sampled from the first few non-null rows), it is reported as VARIANT so
+        the profiler and synthesizer treat it as semi-structured data.
+        """
         col_types: dict[str, str] = {}
 
         if self._has_meta_table(conn):
@@ -105,11 +110,67 @@ class SQLiteProfiler:
             "FLOAT": "FLOAT", "DOUBLE": "FLOAT", "NUMERIC": "DECIMAL",
             "BOOLEAN": "BOOLEAN", "BLOB": "BINARY",
         }
+        text_cols: list[str] = []
         for row in pragma_rows:
             raw = row[2].upper().split("(")[0].strip() if row[2] else "TEXT"
-            col_types[row[1]] = sqlite_type_map.get(raw, "VARCHAR")
+            mapped = sqlite_type_map.get(raw, "VARCHAR")
+            col_types[row[1]] = mapped
+            if mapped == "VARCHAR":
+                text_cols.append(row[1])
+
+        if text_cols:
+            json_cols = self._detect_json_columns(conn, table, text_cols)
+            for col_name in json_cols:
+                col_types[col_name] = "VARIANT"
 
         return col_types
+
+    def _detect_json_columns(
+        self,
+        conn: sqlite3.Connection,
+        table: str,
+        text_columns: list[str],
+        sample_size: int = 20,
+        threshold: float = 0.8,
+    ) -> list[str]:
+        """Sample a few non-null rows per TEXT column and check for valid JSON.
+
+        A column is classified as JSON if >= *threshold* of sampled non-null
+        values are valid JSON objects or arrays.
+        """
+        detected: list[str] = []
+        for col_name in text_columns:
+            safe = f'"{col_name}"'
+            try:
+                rows = conn.execute(
+                    f"SELECT {safe} FROM \"{table}\" "
+                    f"WHERE {safe} IS NOT NULL AND {safe} != '' "
+                    f"LIMIT {sample_size}",
+                ).fetchall()
+            except Exception:  # noqa: BLE001
+                continue
+
+            if not rows:
+                continue
+
+            json_count = 0
+            for (val,) in rows:
+                s = str(val).strip()
+                if s and s[0] in ('{', '['):
+                    try:
+                        json.loads(s)
+                        json_count += 1
+                    except (json.JSONDecodeError, ValueError):
+                        pass
+
+            if json_count / len(rows) >= threshold:
+                detected.append(col_name)
+                logger.info(
+                    "Auto-detected JSON column: %s.%s (%d/%d sampled rows are valid JSON)",
+                    table, col_name, json_count, len(rows),
+                )
+
+        return detected
 
     def _has_json_support(self, conn: sqlite3.Connection) -> bool:
         try:
@@ -254,6 +315,7 @@ class SQLiteProfiler:
         if total_rows == 0:
             return profile
 
+        profiled_numeric = False
         if _is_numerical(lb_type):
             num_rows = self._execute(
                 conn,
@@ -264,15 +326,25 @@ class SQLiteProfiler:
                 f'WHERE {safe_col} IS NOT NULL',
             )
             if num_rows and num_rows[0][0] is not None:
-                profile.min_value = float(num_rows[0][0])
-                profile.max_value = float(num_rows[0][1])
-                profile.mean_value = float(num_rows[0][2])
-                avg_val = float(num_rows[0][2])
-                avg_sq = float(num_rows[0][3])
-                variance = avg_sq - avg_val * avg_val
-                profile.stddev_value = math.sqrt(max(variance, 0.0))
+                try:
+                    profile.min_value = float(num_rows[0][0])
+                    profile.max_value = float(num_rows[0][1])
+                    profile.mean_value = float(num_rows[0][2])
+                    avg_val = float(num_rows[0][2])
+                    avg_sq = float(num_rows[0][3])
+                    variance = avg_sq - avg_val * avg_val
+                    profile.stddev_value = math.sqrt(max(variance, 0.0))
+                    profiled_numeric = True
+                except (ValueError, TypeError):
+                    logger.warning(
+                        "Column %s.%s is typed %s but contains non-numeric data; "
+                        "falling back to categorical profiling.",
+                        table, col_name, lb_type,
+                    )
+                    profile.data_type = "VARCHAR"
+                    lb_type = "VARCHAR"
 
-        elif _is_datetime(lb_type):
+        if not profiled_numeric and _is_datetime(lb_type):
             dt_rows = self._execute(
                 conn,
                 f'SELECT MIN({safe_col}), MAX({safe_col}) FROM "{table}"',
@@ -281,23 +353,24 @@ class SQLiteProfiler:
                 profile.min_datetime = str(dt_rows[0][0])
                 profile.max_datetime = str(dt_rows[0][1])
 
-        elif distinct_count <= _CATEGORICAL_MAX_DISTINCT and distinct_count > 0:
-            freq_rows = self._execute(
-                conn,
-                f'SELECT CAST({safe_col} AS TEXT), COUNT(*) AS freq '
-                f'FROM "{table}" '
-                f'WHERE {safe_col} IS NOT NULL '
-                f'GROUP BY {safe_col} '
-                f'ORDER BY freq DESC '
-                f'LIMIT 20',
-            )
-            if freq_rows:
-                total_non_null = total_rows - null_count
-                profile.top_categories = [str(r[0]) for r in freq_rows]
-                profile.top_category_freqs = [
-                    int(r[1]) / total_non_null if total_non_null > 0 else 0.0
-                    for r in freq_rows
-                ]
+        elif not profiled_numeric and not _is_datetime(lb_type):
+            if distinct_count <= _CATEGORICAL_MAX_DISTINCT and distinct_count > 0:
+                freq_rows = self._execute(
+                    conn,
+                    f'SELECT CAST({safe_col} AS TEXT), COUNT(*) AS freq '
+                    f'FROM "{table}" '
+                    f'WHERE {safe_col} IS NOT NULL '
+                    f'GROUP BY {safe_col} '
+                    f'ORDER BY freq DESC '
+                    f'LIMIT 20',
+                )
+                if freq_rows:
+                    total_non_null = total_rows - null_count
+                    profile.top_categories = [str(r[0]) for r in freq_rows]
+                    profile.top_category_freqs = [
+                        int(r[1]) / total_non_null if total_non_null > 0 else 0.0
+                        for r in freq_rows
+                    ]
 
         return profile
 

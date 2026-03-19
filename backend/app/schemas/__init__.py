@@ -14,6 +14,7 @@ from app.schemas.metric import (
     MetricResponse,
 )
 from app.schemas.relationship import (
+    ColumnPairSchema,
     RelationshipCreate,
     RelationshipResponse,
     ErrorResponse,
@@ -56,6 +57,7 @@ __all__ = [
     "MetricUpdate",
     "MetricResponse",
     # Relationship
+    "ColumnPairSchema",
     "RelationshipCreate",
     "RelationshipResponse",
     "ErrorResponse",

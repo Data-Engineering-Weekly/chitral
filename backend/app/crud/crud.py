@@ -235,6 +235,7 @@ def create_relationship(db: Session, relationship: RelationshipCreate, autocommi
         source_handle=relationship.source_handle,
         target_handle=relationship.target_handle,
         relationship_type=relationship.relationship_type,
+        column_pairs=[cp.model_dump() for cp in relationship.column_pairs],
         # Connector-inferred metadata
         confidence=relationship.confidence,
         is_inferred=relationship.is_inferred,

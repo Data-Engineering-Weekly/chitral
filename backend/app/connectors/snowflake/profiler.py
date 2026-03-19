@@ -3,7 +3,7 @@ SnowflakeProfiler — aggregate statistics over full Snowflake tables.
 
 Runs lightweight COUNT / MIN / MAX / AVG / STDDEV SQL queries against the
 complete table (no rows are transferred). The resulting ColumnProfile objects
-feed into SnowflakeSynthesizer to configure SDV MultiTableMetadata and
+feed into SDVSynthesizer to configure SDV MultiTableMetadata and
 constraints with full-table truth rather than sample-derived estimates.
 
 Privacy guarantee: only aggregate numbers are produced — no row data leaves

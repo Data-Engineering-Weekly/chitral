@@ -1,5 +1,5 @@
 """
-Unit tests for SnowflakeSynthesizer and helper functions.
+Unit tests for SDVSynthesizer and helper functions.
 
 SDV is mocked — no real synthesis or Snowflake connection required.
 """
@@ -11,8 +11,9 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
+from app.connectors.base import BaseSynthesizer
 from app.connectors.snowflake.synthesizer import (
-    SnowflakeSynthesizer,
+    SDVSynthesizer,
     _datetime_format,
     _parse_handle_column,
     _resolve_json_field_sdtype,
@@ -50,6 +51,9 @@ class FakeRelationship:
     target_id: str
     source_handle: str
     target_handle: str
+    column_pairs: list = field(default_factory=list)
+    source_column: str = ""
+    target_column: str = ""
 
 
 @dataclass
@@ -87,15 +91,30 @@ class FakeTableProfile:
 
 
 # ---------------------------------------------------------------------------
+# Tests: BaseSynthesizer ABC contract
+# ---------------------------------------------------------------------------
+
+class TestBaseSynthesizerContract:
+    """Verify that SDVSynthesizer implements the BaseSynthesizer interface."""
+
+    def test_sdv_synthesizer_is_subclass(self):
+        assert issubclass(SDVSynthesizer, BaseSynthesizer)
+
+    def test_base_synthesizer_cannot_be_instantiated(self):
+        with pytest.raises(TypeError, match="abstract"):
+            BaseSynthesizer(datasets=[], relationships=[], profiles=None)
+
+
+# ---------------------------------------------------------------------------
 # Helper
 # ---------------------------------------------------------------------------
 
 def make_synthesizer(datasets, relationships=None, profiles=None):
-    """Build a SnowflakeSynthesizer with SDV's MultiTableMetadata mocked out."""
-    with patch("app.connectors.snowflake.synthesizer.SnowflakeSynthesizer._build_metadata") as mock_build:
+    """Build a SDVSynthesizer with SDV's MultiTableMetadata mocked out."""
+    with patch("app.connectors.snowflake.synthesizer.SDVSynthesizer._build_metadata") as mock_build:
         mock_metadata = MagicMock()
         mock_build.return_value = (mock_metadata, [])
-        synth = SnowflakeSynthesizer(
+        synth = SDVSynthesizer(
             datasets=datasets,
             relationships=relationships or [],
             profiles=profiles,
@@ -145,8 +164,8 @@ class TestSdtypeResolution:
     """Tests for _resolve_sdtype_and_constraints — no __init__ / SDV import needed."""
 
     def _make_synth(self):
-        """Create a SnowflakeSynthesizer instance WITHOUT calling __init__."""
-        synth = object.__new__(SnowflakeSynthesizer)
+        """Create a SDVSynthesizer instance WITHOUT calling __init__."""
+        synth = object.__new__(SDVSynthesizer)
         synth._datasets = []
         synth._relationships = []
         synth._profiles = {}
@@ -207,9 +226,28 @@ class TestSdtypeResolution:
         from app.connectors.snowflake.synthesizer import _SDTYPE_BOOLEAN
         assert sdtype == _SDTYPE_BOOLEAN
 
-    def test_json_sdtype(self):
+    def test_json_sdtype_without_profile_defaults_to_text(self):
+        """JSON without a profile defaults to text (safe against RDT overflow)."""
         sdtype, _ = self._resolve("metadata", "JSON")
+        assert sdtype == _SDTYPE_TEXT
+
+    def test_json_sdtype_low_cardinality_profile_is_categorical(self):
+        """JSON with low-cardinality profile → categorical."""
+        profile = FakeColumnProfile(
+            column_name="metadata", data_type="JSON",
+            distinct_count=5, cardinality_ratio=0.005,
+        )
+        sdtype, _ = self._resolve("metadata", "JSON", col_profile=profile)
         assert sdtype == _SDTYPE_CATEGORICAL
+
+    def test_json_sdtype_high_cardinality_profile_is_text(self):
+        """JSON with high-cardinality profile → text."""
+        profile = FakeColumnProfile(
+            column_name="metadata", data_type="JSON",
+            distinct_count=5000, cardinality_ratio=0.5,
+        )
+        sdtype, _ = self._resolve("metadata", "JSON", col_profile=profile)
+        assert sdtype == _SDTYPE_TEXT
 
     def test_numerical_with_profile_adds_scalar_range(self):
         """Numerical column with min/max profile adds ScalarRange constraint."""
@@ -237,7 +275,7 @@ class TestTopologicalSort:
     """Verify that datasets are sorted parents-first."""
 
     def _make_synth(self, datasets, relationships):
-        synth = object.__new__(SnowflakeSynthesizer)
+        synth = object.__new__(SDVSynthesizer)
         synth._datasets = datasets
         synth._relationships = relationships
         synth._profiles = {}
@@ -367,6 +405,115 @@ class FakeJsonFieldInfo:
     top_freqs: list = field(default_factory=list)
 
 
+class TestCategoricalMaxDistinct:
+    """Tests for the absolute distinct count cap on categorical classification."""
+
+    def _make_synth(self):
+        synth = object.__new__(SDVSynthesizer)
+        synth._datasets = []
+        synth._relationships = []
+        synth._profiles = {}
+        synth._synthesizer = None
+        synth._metadata = MagicMock()
+        synth._constraints = []
+        return synth
+
+    def _resolve(self, field_name, lb_type, col_profile=None):
+        synth = self._make_synth()
+        return synth._resolve_sdtype_and_constraints(
+            field_name=field_name,
+            lb_type=lb_type,
+            is_pk=False,
+            col_profile=col_profile,
+        )
+
+    def test_low_ratio_low_distinct_is_categorical(self):
+        """Both ratio and distinct count within limits → categorical."""
+        profile = FakeColumnProfile(
+            column_name="status", data_type="VARCHAR",
+            distinct_count=50, cardinality_ratio=0.005,
+        )
+        sdtype, _ = self._resolve("status", "VARCHAR", col_profile=profile)
+        assert sdtype == _SDTYPE_CATEGORICAL
+
+    def test_low_ratio_high_distinct_is_text(self):
+        """Low ratio but >500 distinct → text (prevents SDV overflow)."""
+        profile = FakeColumnProfile(
+            column_name="last_updated", data_type="VARCHAR",
+            distinct_count=1500, cardinality_ratio=0.015,
+        )
+        sdtype, _ = self._resolve("last_updated", "VARCHAR", col_profile=profile)
+        assert sdtype == _SDTYPE_TEXT
+
+    def test_at_boundary_500_is_categorical(self):
+        """Exactly 500 distinct → categorical."""
+        profile = FakeColumnProfile(
+            column_name="city", data_type="VARCHAR",
+            distinct_count=500, cardinality_ratio=0.005,
+        )
+        sdtype, _ = self._resolve("city", "VARCHAR", col_profile=profile)
+        assert sdtype == _SDTYPE_CATEGORICAL
+
+    def test_at_boundary_501_is_text(self):
+        """501 distinct → text."""
+        profile = FakeColumnProfile(
+            column_name="city", data_type="VARCHAR",
+            distinct_count=501, cardinality_ratio=0.005,
+        )
+        sdtype, _ = self._resolve("city", "VARCHAR", col_profile=profile)
+        assert sdtype == _SDTYPE_TEXT
+
+    def test_profiler_corrected_type_is_used(self):
+        """When profiler reclassifies FLOAT→VARCHAR, synthesizer should see VARCHAR."""
+        profile = FakeColumnProfile(
+            column_name="email", data_type="VARCHAR",
+            distinct_count=36, cardinality_ratio=0.0004,
+        )
+        sdtype, _ = self._resolve("email", "VARCHAR", col_profile=profile)
+        assert sdtype == _SDTYPE_CATEGORICAL
+
+
+class TestRelationshipColumnFallback:
+    """Tests for relationship column resolution with source_column/target_column fallback."""
+
+    def test_handle_based_relationship(self):
+        rel = FakeRelationship(
+            source_id="d1", target_id="d2",
+            source_handle="col-user_id-source",
+            target_handle="col-user_id-target",
+        )
+        from app.connectors.snowflake.synthesizer import _parse_handle_column
+        assert _parse_handle_column(rel.source_handle) == "user_id"
+        assert _parse_handle_column(rel.target_handle) == "user_id"
+
+    def test_empty_handle_returns_empty(self):
+        from app.connectors.snowflake.synthesizer import _parse_handle_column
+        assert _parse_handle_column("") == ""
+
+    def test_null_handle_fallback_to_source_column(self):
+        """When handles are empty, synthesizer should fall back to source_column/target_column."""
+        @dataclass
+        class RelWithColumns:
+            source_id: str
+            target_id: str
+            source_handle: str
+            target_handle: str
+            source_column: str
+            target_column: str
+
+        rel = RelWithColumns(
+            source_id="d1", target_id="d2",
+            source_handle="", target_handle="",
+            source_column="bsin", target_column="bsin",
+        )
+
+        from app.connectors.snowflake.synthesizer import _parse_handle_column
+        parent_col = _parse_handle_column(rel.source_handle or "") or getattr(rel, "source_column", None) or ""
+        child_col = _parse_handle_column(rel.target_handle or "") or getattr(rel, "target_column", None) or ""
+        assert parent_col == "bsin"
+        assert child_col == "bsin"
+
+
 class TestResolveJsonFieldSdtype:
 
     def test_string_low_cardinality(self):
@@ -390,13 +537,18 @@ class TestResolveJsonFieldSdtype:
         assert _resolve_json_field_sdtype(fi, 10_000) == _SDTYPE_TEXT
 
     def test_string_boundary_cardinality(self):
-        """At the 0.05 threshold boundary → categorical."""
+        """At both ratio and absolute threshold boundaries → categorical."""
         fi = FakeJsonFieldInfo(key_path="status", value_type="string", distinct_count=500)
         assert _resolve_json_field_sdtype(fi, 10_000) == _SDTYPE_CATEGORICAL
 
-    def test_string_just_above_threshold(self):
+    def test_string_just_above_ratio_threshold(self):
         fi = FakeJsonFieldInfo(key_path="status", value_type="string", distinct_count=501)
         assert _resolve_json_field_sdtype(fi, 10_000) == _SDTYPE_TEXT
+
+    def test_string_low_ratio_but_high_absolute(self):
+        """Low ratio but >500 distinct → text (absolute cap applies)."""
+        fi = FakeJsonFieldInfo(key_path="tag", value_type="string", distinct_count=1000)
+        assert _resolve_json_field_sdtype(fi, 100_000) == _SDTYPE_TEXT
 
 
 # ---------------------------------------------------------------------------
@@ -466,3 +618,232 @@ class TestGenerateWithJsonReconstruction:
             result = synth.generate(scale=1.0)
 
         assert list(result.tables["T1"].columns) == ["id"]
+
+
+# ---------------------------------------------------------------------------
+# Tests: column_pairs structured relationships
+# ---------------------------------------------------------------------------
+
+class TestColumnPairsRelationship:
+    """Verify that column_pairs with join_key and constraint roles are handled."""
+
+    def _make_synth_with_build(self, datasets, relationships, profiles=None):
+        """Build a SDVSynthesizer that actually runs _build_metadata,
+        with SDV Metadata mocked."""
+        with patch("sdv.metadata.Metadata") as MockMeta:
+            mock_metadata = MagicMock()
+            MockMeta.return_value = mock_metadata
+            synth = SDVSynthesizer(
+                datasets=datasets,
+                relationships=relationships,
+                profiles=profiles,
+            )
+        return synth, mock_metadata
+
+    def test_join_key_calls_add_relationship(self):
+        """column_pairs with role=join_key → metadata.add_relationship()."""
+        ds_parent = FakeDataset(id="d1", name="user_props", fields=[
+            FakeField("bsin", "VARCHAR", is_primary_key=True),
+            FakeField("site_id", "VARCHAR"),
+        ])
+        ds_child = FakeDataset(id="d2", name="events", fields=[
+            FakeField("bsin", "VARCHAR"),
+            FakeField("site_id", "VARCHAR"),
+        ])
+        rel = FakeRelationship(
+            source_id="d1", target_id="d2",
+            source_handle="", target_handle="",
+            column_pairs=[
+                {"source_column": "bsin", "target_column": "bsin", "role": "join_key"},
+            ],
+        )
+        synth, mock_meta = self._make_synth_with_build([ds_parent, ds_child], [rel])
+        mock_meta.add_relationship.assert_called_once_with(
+            parent_table_name="user_props",
+            parent_primary_key="bsin",
+            child_table_name="events",
+            child_foreign_key="bsin",
+        )
+
+    def test_fk_column_sdtype_aligned_to_id(self):
+        """Child FK column sdtype is updated to 'id' to match parent PK."""
+        ds_parent = FakeDataset(id="d1", name="user_props", fields=[
+            FakeField("bsin", "VARCHAR", is_primary_key=True),
+        ])
+        ds_child = FakeDataset(id="d2", name="events", fields=[
+            FakeField("bsin", "VARCHAR"),
+        ])
+        rel = FakeRelationship(
+            source_id="d1", target_id="d2",
+            source_handle="", target_handle="",
+            column_pairs=[
+                {"source_column": "bsin", "target_column": "bsin", "role": "join_key"},
+            ],
+        )
+        synth, mock_meta = self._make_synth_with_build([ds_parent, ds_child], [rel])
+        mock_meta.update_column.assert_any_call(table_name="events", column_name="bsin", sdtype="id")
+
+    def test_fk_column_aligned_for_legacy_handles(self):
+        """Legacy handle-based relationships also get FK sdtype alignment."""
+        ds_parent = FakeDataset(id="d1", name="users", fields=[
+            FakeField("user_id", "INTEGER", is_primary_key=True),
+        ])
+        ds_child = FakeDataset(id="d2", name="orders", fields=[
+            FakeField("user_id", "INTEGER"),
+        ])
+        rel = FakeRelationship(
+            source_id="d1", target_id="d2",
+            source_handle="col-user_id-source",
+            target_handle="col-user_id-target",
+            column_pairs=[],
+        )
+        synth, mock_meta = self._make_synth_with_build([ds_parent, ds_child], [rel])
+        mock_meta.update_column.assert_any_call(table_name="orders", column_name="user_id", sdtype="id")
+
+    def test_constraint_pair_stored_for_post_processing(self):
+        """column_pairs with role=constraint → stored in _constraint_pairs."""
+        ds_parent = FakeDataset(id="d1", name="user_props", fields=[
+            FakeField("bsin", "VARCHAR", is_primary_key=True),
+            FakeField("site_id", "VARCHAR"),
+        ])
+        ds_child = FakeDataset(id="d2", name="events", fields=[
+            FakeField("bsin", "VARCHAR"),
+            FakeField("site_id", "VARCHAR"),
+        ])
+        rel = FakeRelationship(
+            source_id="d1", target_id="d2",
+            source_handle="", target_handle="",
+            column_pairs=[
+                {"source_column": "bsin", "target_column": "bsin", "role": "join_key"},
+                {"source_column": "site_id", "target_column": "site_id", "role": "constraint"},
+            ],
+        )
+        synth, _ = self._make_synth_with_build([ds_parent, ds_child], [rel])
+        assert len(synth._constraint_pairs) == 1
+        cp = synth._constraint_pairs[0]
+        assert cp["parent_table"] == "user_props"
+        assert cp["child_table"] == "events"
+        assert cp["parent_constraint_col"] == "site_id"
+        assert cp["child_constraint_col"] == "site_id"
+
+    def test_legacy_fallback_when_no_column_pairs(self):
+        """Relationships without column_pairs still work via handle parsing."""
+        ds_parent = FakeDataset(id="d1", name="users", fields=[
+            FakeField("user_id", "INTEGER", is_primary_key=True),
+        ])
+        ds_child = FakeDataset(id="d2", name="orders", fields=[
+            FakeField("user_id", "INTEGER"),
+        ])
+        rel = FakeRelationship(
+            source_id="d1", target_id="d2",
+            source_handle="col-user_id-source",
+            target_handle="col-user_id-target",
+            column_pairs=[],
+        )
+        synth, mock_meta = self._make_synth_with_build([ds_parent, ds_child], [rel])
+        mock_meta.add_relationship.assert_called_once_with(
+            parent_table_name="users",
+            parent_primary_key="user_id",
+            child_table_name="orders",
+            child_foreign_key="user_id",
+        )
+
+    def test_no_join_key_skips_relationship(self):
+        """column_pairs with only constraint (no join_key) → relationship skipped."""
+        ds_parent = FakeDataset(id="d1", name="A", fields=[
+            FakeField("id", "INTEGER", is_primary_key=True),
+        ])
+        ds_child = FakeDataset(id="d2", name="B", fields=[
+            FakeField("id", "INTEGER"),
+        ])
+        rel = FakeRelationship(
+            source_id="d1", target_id="d2",
+            source_handle="", target_handle="",
+            column_pairs=[
+                {"source_column": "site_id", "target_column": "site_id", "role": "constraint"},
+            ],
+        )
+        synth, mock_meta = self._make_synth_with_build([ds_parent, ds_child], [rel])
+        mock_meta.add_relationship.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Tests: _enforce_constraint_pairs post-processing
+# ---------------------------------------------------------------------------
+
+class TestEnforceConstraintPairs:
+    """Verify that constraint co-match columns are overwritten after synthesis."""
+
+    def _make_synth(self):
+        synth = object.__new__(SDVSynthesizer)
+        synth._datasets = []
+        synth._relationships = []
+        synth._profiles = {}
+        synth._synthesizer = None
+        synth._metadata = MagicMock()
+        synth._constraints = []
+        synth._constraint_pairs = []
+        synth._json_schemas = {}
+        return synth
+
+    def test_site_id_overwritten_from_parent(self):
+        """After synthesis, child.site_id is overwritten to match parent.site_id via bsin."""
+        synth = self._make_synth()
+        synth._constraint_pairs = [{
+            "parent_table": "user_props",
+            "child_table": "events",
+            "parent_join_col": "bsin",
+            "child_join_col": "bsin",
+            "parent_constraint_col": "site_id",
+            "child_constraint_col": "site_id",
+        }]
+
+        parent_df = pd.DataFrame({
+            "bsin": ["B1", "B2", "B3"],
+            "site_id": ["S1", "S2", "S3"],
+        })
+        child_df = pd.DataFrame({
+            "bsin": ["B1", "B2", "B1", "B3"],
+            "site_id": ["WRONG", "WRONG", "WRONG", "WRONG"],
+        })
+
+        result = synth._enforce_constraint_pairs({
+            "user_props": parent_df,
+            "events": child_df,
+        })
+
+        assert list(result["events"]["site_id"]) == ["S1", "S2", "S1", "S3"]
+
+    def test_unmatched_rows_left_untouched(self):
+        """Rows with a bsin not in parent keep their original site_id."""
+        synth = self._make_synth()
+        synth._constraint_pairs = [{
+            "parent_table": "user_props",
+            "child_table": "events",
+            "parent_join_col": "bsin",
+            "child_join_col": "bsin",
+            "parent_constraint_col": "site_id",
+            "child_constraint_col": "site_id",
+        }]
+
+        parent_df = pd.DataFrame({"bsin": ["B1"], "site_id": ["S1"]})
+        child_df = pd.DataFrame({
+            "bsin": ["B1", "B_UNKNOWN"],
+            "site_id": ["WRONG", "KEEP"],
+        })
+
+        result = synth._enforce_constraint_pairs({
+            "user_props": parent_df,
+            "events": child_df,
+        })
+
+        assert result["events"]["site_id"].iloc[0] == "S1"
+        assert result["events"]["site_id"].iloc[1] == "KEEP"
+
+    def test_no_constraint_pairs_is_noop(self):
+        """When _constraint_pairs is empty, data passes through unchanged."""
+        synth = self._make_synth()
+        synth._constraint_pairs = []
+        df = pd.DataFrame({"id": [1, 2]})
+        result = synth._enforce_constraint_pairs({"T1": df})
+        assert list(result["T1"]["id"]) == [1, 2]

@@ -21,13 +21,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, make_transient
 
 from app.connectors.base import ConnectorError
 from app.connectors.snowflake.client import SnowflakeConfig
 from app.connectors.snowflake.profiler import SnowflakeProfiler
 from app.connectors.snowflake.sampler import SnowflakeSampler
-from app.connectors.snowflake.synthesizer import SnowflakeSynthesizer
+from app.connectors.snowflake.synthesizer import SDVSynthesizer
 from app.connectors.sqlite.client import SQLiteConfig
 from app.connectors.sqlite.profiler import SQLiteProfiler
 from app.connectors.sqlite.sampler import SQLiteSampler
@@ -181,7 +181,7 @@ def _run_synthesis_pipeline(
         # Step 4: Train HMASynthesizer
         # ----------------------------------------------------------------
         update("Training SDV synthesizer on sampled data…")
-        synthesizer = SnowflakeSynthesizer(
+        synthesizer = SDVSynthesizer(
             datasets=datasets,
             relationships=active_rels,
             profiles=profiles,
@@ -276,6 +276,22 @@ async def generate_synthetic_data(
         r for r in all_rels
         if r.source_id in selected_ids and r.target_id in selected_ids
     ]
+
+    # ---- Eagerly load lazy relationships and detach from session ----
+    # The background thread won't have access to this request's session,
+    # so we must load everything now and detach the ORM objects.
+    for ds in datasets:
+        _ = ds.fields
+    for ds in datasets:
+        try:
+            make_transient(ds)
+        except Exception:  # noqa: BLE001
+            pass
+    for r in relationships:
+        try:
+            make_transient(r)
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---- Create job and submit to background thread ----
     job = job_store.create()
