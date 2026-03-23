@@ -20,6 +20,7 @@ connectors = [
     "sqlglot==29.0.1",
     "sdv>=1.12",
     "pandas>=2.0",
+    "openai>=1.30",
 ]
 
 [tool.uv]

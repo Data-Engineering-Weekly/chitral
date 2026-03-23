@@ -33,6 +33,7 @@ from app.connectors.base import BaseSynthesizer, SynthesisResult
 
 if TYPE_CHECKING:
     from app.connectors.snowflake.json_flattener import JsonColumnSchema, JsonFieldInfo
+    from app.connectors.snowflake.llm_json import LLMJsonGenerator
     from app.connectors.snowflake.profiler import ColumnProfile, TableProfile
     from app.connectors.snowflake.sampler import TableSample
     from app.models import Dataset, Relationship
@@ -83,12 +84,14 @@ class SDVSynthesizer(BaseSynthesizer):
         datasets: list["Dataset"],
         relationships: list["Relationship"],
         profiles: list["TableProfile"] | None = None,
+        llm_generator: "LLMJsonGenerator | None" = None,
     ) -> None:
         self._datasets = datasets
         self._relationships = relationships
         self._profiles: dict[str, "TableProfile"] = {
             p.table_name.upper(): p for p in (profiles or [])
         }
+        self._llm_generator = llm_generator
         self._synthesizer: Any = None   # populated by train()
         self._metadata: Any = None      # SDV MultiTableMetadata
         self._constraints: list[Any] = []
@@ -99,6 +102,8 @@ class SDVSynthesizer(BaseSynthesizer):
         # table_name -> {col_name -> JsonColumnSchema} for post-synthesis reconstruction
         self._json_schemas: dict[str, dict[str, "JsonColumnSchema"]] = {}
         self._collect_json_schemas()
+        # Few-shot JSON samples for LLM prompting (populated during train())
+        self._json_few_shot: dict[str, dict[str, list[dict]]] = {}
 
         self._metadata, self._constraints = self._build_metadata()
 
@@ -147,8 +152,12 @@ class SDVSynthesizer(BaseSynthesizer):
                 effective_type = col_profile.data_type if col_profile else f.data_type
                 base_type = effective_type.upper().split("(")[0].strip()
 
-                # JSON column with discovered schema → register virtual columns
+                # JSON column with discovered schema
                 if base_type in _JSON_LB_TYPES and f.name in table_json_schemas:
+                    if self._llm_generator is not None:
+                        # LLM handles this column — skip it in SDV metadata
+                        continue
+                    # No LLM: register virtual columns for SDV flatten/reconstruct
                     js = table_json_schemas[f.name]
                     for fi in js.fields:
                         vcol_name = js.virtual_col_name(fi.key_path)
@@ -267,6 +276,18 @@ class SDVSynthesizer(BaseSynthesizer):
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Could not add SDV relationship %s→%s: %s", parent_name, child_name, exc)
+
+        # Enforce: if any table has JSON columns with discovered schemas,
+        # an LLM generator is required.
+        has_llm_json_columns = any(
+            bool(schemas) for schemas in self._json_schemas.values()
+        )
+        if has_llm_json_columns and self._llm_generator is None:
+            from app.connectors.base import ConnectorError
+            raise ConnectorError(
+                "Synthesis requires an OpenAI API key for JSON/VARIANT column generation. "
+                "Set the OPENAI_API_KEY environment variable.",
+            )
 
         return metadata, constraints
 
@@ -551,6 +572,12 @@ class SDVSynthesizer(BaseSynthesizer):
         except ImportError as e:
             raise RuntimeError("SDV not installed: uv sync --extra connectors") from e
 
+        # Preserve JSON few-shot samples for LLM prompting before discarding
+        if self._llm_generator is not None:
+            for s in samples:
+                if s.json_samples:
+                    self._json_few_shot[s.table_name] = s.json_samples
+
         data = {s.table_name: s.data.copy() for s in samples}
 
         # Immediately discard the originals
@@ -558,6 +585,22 @@ class SDVSynthesizer(BaseSynthesizer):
             del s.data
         del samples
         gc.collect()
+
+        # When LLM handles JSON columns, the sampler still flattens them into
+        # virtual columns (e.g. properties__browser).  SDV metadata doesn't
+        # know about these columns, so drop them before fitting.
+        if self._llm_generator is not None:
+            for table_name, schemas in self._json_schemas.items():
+                if table_name not in data:
+                    continue
+                df = data[table_name]
+                vcol_prefixes = [js.virtual_col_prefix for js in schemas.values()]
+                drop_cols = [
+                    c for c in df.columns
+                    if any(c.startswith(p) for p in vcol_prefixes)
+                ]
+                if drop_cols:
+                    data[table_name] = df.drop(columns=drop_cols)
 
         # Drop rows with FK references that don't exist in the parent table.
         # Sampling a subset of rows from each table often creates orphaned FKs.
@@ -624,8 +667,12 @@ class SDVSynthesizer(BaseSynthesizer):
         # Enforce cross-table constraint columns (e.g. site_id co-match)
         synthetic_data = self._enforce_constraint_pairs(synthetic_data)
 
-        # Reconstruct JSON columns from virtual columns
-        synthetic_data = self._reconstruct_json_columns(synthetic_data)
+        # Generate or reconstruct JSON columns
+        if self._llm_generator is not None:
+            synthetic_data, llm_warnings = self._generate_json_via_llm(synthetic_data)
+            warnings_list.extend(llm_warnings)
+        else:
+            synthetic_data = self._reconstruct_json_columns(synthetic_data)
 
         quality_score = 0.0
         try:
@@ -684,6 +731,56 @@ class SDVSynthesizer(BaseSynthesizer):
             synthetic_data[child_tbl] = child_df
 
         return synthetic_data
+
+    def _generate_json_via_llm(
+        self, synthetic_data: dict[str, pd.DataFrame],
+    ) -> tuple[dict[str, pd.DataFrame], list[str]]:
+        """Generate JSON columns via LLM for all tables with JSON schemas."""
+        llm_warnings: list[str] = []
+        total_tokens = 0
+        total_calls = 0
+        total_failed = 0
+
+        for table_name, schemas in self._json_schemas.items():
+            if table_name not in synthetic_data:
+                continue
+            df = synthetic_data[table_name]
+            few_shot = self._json_few_shot.get(table_name, {})
+
+            for col_name, js in schemas.items():
+                json_series, stats = self._llm_generator.generate_json_column(
+                    schema=js,
+                    num_rows=len(df),
+                    context_df=df,
+                    few_shot_samples=few_shot.get(col_name),
+                )
+                df[js.column_name] = json_series
+                total_tokens += stats.total_prompt_tokens + stats.total_completion_tokens
+                total_calls += stats.total_api_calls
+                total_failed += stats.failed_batches
+
+            # Drop any leftover virtual columns from the sampler's flattening
+            vcol_prefixes = [js.virtual_col_prefix for js in schemas.values()]
+            drop_cols = [
+                c for c in df.columns
+                if any(c.startswith(p) for p in vcol_prefixes)
+            ]
+            if drop_cols:
+                df = df.drop(columns=drop_cols)
+
+            synthetic_data[table_name] = df
+
+        if total_calls:
+            llm_warnings.append(
+                f"LLM JSON generation: {total_calls} API call(s), "
+                f"{total_tokens} tokens ({self._llm_generator._model})"
+            )
+        if total_failed:
+            llm_warnings.append(
+                f"LLM: {total_failed} batch(es) failed; some JSON values may be null"
+            )
+
+        return synthetic_data, llm_warnings
 
     def _reconstruct_json_columns(
         self, synthetic_data: dict[str, pd.DataFrame],

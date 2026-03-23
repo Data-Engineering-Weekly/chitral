@@ -31,6 +31,7 @@ from app.connectors.snowflake.synthesizer import SDVSynthesizer
 from app.connectors.sqlite.client import SQLiteConfig
 from app.connectors.sqlite.profiler import SQLiteProfiler
 from app.connectors.sqlite.sampler import SQLiteSampler
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.jobs import JobStatus, job_store
 from app.crud import crud
@@ -180,18 +181,33 @@ def _run_synthesis_pipeline(
         # ----------------------------------------------------------------
         # Step 4: Train HMASynthesizer
         # ----------------------------------------------------------------
+        llm_generator = None
+        if settings.openai_api_key:
+            from app.connectors.snowflake.llm_json import LLMJsonGenerator
+            llm_generator = LLMJsonGenerator(
+                api_key=settings.openai_api_key,
+                model=settings.openai_model,
+                max_concurrent=settings.openai_max_concurrent,
+                batch_size=settings.llm_batch_size,
+            )
+
         update("Training SDV synthesizer on sampled data…")
         synthesizer = SDVSynthesizer(
             datasets=datasets,
             relationships=active_rels,
             profiles=profiles,
+            llm_generator=llm_generator,
         )
         synthesizer.train(samples)  # samples are del'd inside train()
 
         # ----------------------------------------------------------------
         # Step 5: Generate synthetic data
         # ----------------------------------------------------------------
-        update("Generating synthetic data…")
+        has_json = any(p.json_schemas for p in profiles)
+        if llm_generator and has_json:
+            update("Generating synthetic data (JSON columns via LLM)…")
+        else:
+            update("Generating synthetic data…")
         result = synthesizer.generate(scale=body.scale)
 
         # ----------------------------------------------------------------

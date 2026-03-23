@@ -20,6 +20,13 @@ class Settings(BaseSettings):
     
     # CORS
     cors_origins: list = ["*"]
+
+    # LLM (OpenAI) — used for JSON/VARIANT column synthesis
+    openai_api_key: str | None = None
+    openai_model: str = "gpt-4o-mini"
+    openai_max_concurrent: int = 5
+    llm_batch_size: int = 50
+    llm_include_few_shot: bool = True
     
     model_config = SettingsConfigDict(
         env_file=".env",
