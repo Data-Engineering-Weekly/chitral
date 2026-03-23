@@ -7,6 +7,7 @@ No row data is ever persisted to disk or the database.
 """
 from __future__ import annotations
 
+import json as _json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +28,7 @@ class TableSample:
     database: str
     data: pd.DataFrame   # real rows — in-memory only
     json_schemas: dict[str, "JsonColumnSchema"] = field(default_factory=dict)
+    json_samples: dict[str, list[dict]] = field(default_factory=dict)
 
 
 class SnowflakeSampler:
@@ -146,11 +148,14 @@ class SnowflakeSampler:
                     "DataFrame is empty after sampling.",
                 )
 
-            # Flatten JSON columns using discovered schemas
+            # Preserve raw JSON samples for LLM few-shot prompting,
+            # then flatten for SDV.
             applied_schemas: dict[str, "JsonColumnSchema"] = {}
+            raw_json_samples: dict[str, list[dict]] = {}
             if json_schemas:
                 for col_name, js in json_schemas.items():
                     if col_name in df.columns and js.fields:
+                        raw_json_samples[col_name] = _extract_json_samples(df, col_name)
                         df = flatten_json_column(df, js)
                         applied_schemas[col_name] = js
 
@@ -160,6 +165,7 @@ class SnowflakeSampler:
                 database=database,
                 data=df,
                 json_schemas=applied_schemas,
+                json_samples=raw_json_samples,
             )
         finally:
             conn.close()
@@ -195,3 +201,18 @@ class SnowflakeSampler:
             )
             for table in table_names
         ]
+
+
+def _extract_json_samples(
+    df: pd.DataFrame, col_name: str, max_samples: int = 5,
+) -> list[dict]:
+    """Extract a few raw JSON dicts from a column before flattening."""
+    samples: list[dict] = []
+    for val in df[col_name].dropna().head(max_samples):
+        try:
+            parsed = _json.loads(val) if isinstance(val, str) else val
+            if isinstance(parsed, dict):
+                samples.append(parsed)
+        except (ValueError, TypeError):
+            continue
+    return samples

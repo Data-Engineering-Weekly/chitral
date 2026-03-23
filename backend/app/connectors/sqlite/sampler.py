@@ -13,7 +13,7 @@ import pandas as pd
 
 from app.connectors.base import ConnectorError
 from app.connectors.snowflake.json_flattener import flatten_json_column
-from app.connectors.snowflake.sampler import TableSample
+from app.connectors.snowflake.sampler import TableSample, _extract_json_samples
 
 if TYPE_CHECKING:
     from app.connectors.snowflake.json_flattener import JsonColumnSchema
@@ -68,9 +68,11 @@ class SQLiteSampler:
                 )
 
             applied_schemas: dict[str, "JsonColumnSchema"] = {}
+            raw_json_samples: dict[str, list[dict]] = {}
             if json_schemas:
                 for col_name, js in json_schemas.items():
                     if col_name in df.columns and js.fields:
+                        raw_json_samples[col_name] = _extract_json_samples(df, col_name)
                         df = flatten_json_column(df, js)
                         applied_schemas[col_name] = js
 
@@ -80,6 +82,7 @@ class SQLiteSampler:
                 database=database,
                 data=df,
                 json_schemas=applied_schemas,
+                json_samples=raw_json_samples,
             )
         finally:
             conn.close()
