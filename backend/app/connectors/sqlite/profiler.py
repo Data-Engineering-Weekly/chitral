@@ -203,31 +203,153 @@ class SQLiteProfiler:
 
             pragma_rows = conn.execute(f'PRAGMA table_info("{table}")').fetchall()
 
-            columns: list[ColumnProfile] = []
-            json_schemas: dict[str, JsonColumnSchema] = {}
-            has_json = self._has_json_support(conn)
-
+            col_info: list[tuple[str, str]] = []
             for prow in pragma_rows:
                 col_name = prow[1]
                 lb_type = column_types.get(col_name, column_types.get(col_name.upper(), "VARCHAR"))
+                col_info.append((col_name, lb_type))
 
-                col_profile = self._profile_column(
-                    conn=conn,
-                    table=table,
-                    col_name=col_name,
-                    lb_type=lb_type,
-                    total_rows=total_rows,
+            has_json = self._has_json_support(conn)
+
+            if total_rows == 0:
+                columns = [
+                    ColumnProfile(
+                        column_name=name, data_type=lb_type, total_rows=0,
+                        null_count=0, null_rate=0.0, distinct_count=0,
+                        cardinality_ratio=0.0,
+                    )
+                    for name, lb_type in col_info
+                ]
+                return TableProfile(
+                    table_name=table, schema_name=schema, database=database,
+                    total_rows=0, columns=columns,
                 )
-                columns.append(col_profile)
 
+            # -- Batch 1: null counts + distinct counts for ALL columns --
+            univ_parts: list[str] = []
+            for col_name, _ in col_info:
+                safe = f'"{col_name}"'
+                univ_parts.append(
+                    f'SUM(CASE WHEN {safe} IS NULL THEN 1 ELSE 0 END)',
+                )
+                univ_parts.append(f'COUNT(DISTINCT {safe})')
+
+            univ_row = self._execute(
+                conn, f'SELECT {", ".join(univ_parts)} FROM "{table}"',
+            )[0]
+
+            profiles: dict[str, ColumnProfile] = {}
+            for i, (col_name, lb_type) in enumerate(col_info):
+                null_count = int(univ_row[i * 2] or 0)
+                distinct_count = int(univ_row[i * 2 + 1] or 0)
+                profiles[col_name] = ColumnProfile(
+                    column_name=col_name,
+                    data_type=lb_type,
+                    total_rows=total_rows,
+                    null_count=null_count,
+                    null_rate=null_count / total_rows,
+                    distinct_count=distinct_count,
+                    cardinality_ratio=distinct_count / total_rows,
+                )
+
+            # -- Batch 2: numeric stats (min/max/avg/stddev) --
+            numeric_cols = [
+                name for name, lb_type in col_info if _is_numerical(lb_type)
+            ]
+            if numeric_cols:
+                num_parts: list[str] = []
+                for col_name in numeric_cols:
+                    safe = f'"{col_name}"'
+                    num_parts.extend([
+                        f'MIN({safe})', f'MAX({safe})',
+                        f'AVG({safe})', f'AVG({safe} * {safe})',
+                    ])
+                num_row = self._execute(
+                    conn, f'SELECT {", ".join(num_parts)} FROM "{table}"',
+                )[0]
+
+                for i, col_name in enumerate(numeric_cols):
+                    p = profiles[col_name]
+                    offset = i * 4
+                    if num_row[offset] is not None:
+                        try:
+                            p.min_value = float(num_row[offset])
+                            p.max_value = float(num_row[offset + 1])
+                            p.mean_value = float(num_row[offset + 2])
+                            avg_val = float(num_row[offset + 2])
+                            avg_sq = float(num_row[offset + 3])
+                            variance = avg_sq - avg_val * avg_val
+                            p.stddev_value = math.sqrt(max(variance, 0.0))
+                        except (ValueError, TypeError):
+                            logger.warning(
+                                "Column %s.%s is typed %s but contains "
+                                "non-numeric data; falling back to "
+                                "categorical profiling.",
+                                table, col_name, p.data_type,
+                            )
+                            p.data_type = "VARCHAR"
+
+            # -- Batch 3: datetime stats (min/max) --
+            datetime_cols = [
+                name for name, lb_type in col_info if _is_datetime(lb_type)
+            ]
+            if datetime_cols:
+                dt_parts: list[str] = []
+                for col_name in datetime_cols:
+                    safe = f'"{col_name}"'
+                    dt_parts.extend([f'MIN({safe})', f'MAX({safe})'])
+                dt_row = self._execute(
+                    conn, f'SELECT {", ".join(dt_parts)} FROM "{table}"',
+                )[0]
+
+                for i, col_name in enumerate(datetime_cols):
+                    p = profiles[col_name]
+                    offset = i * 2
+                    if dt_row[offset] is not None:
+                        p.min_datetime = str(dt_row[offset])
+                        p.max_datetime = str(dt_row[offset + 1])
+
+            # -- Per-column: categorical top-N (requires GROUP BY) --
+            for col_name, _ in col_info:
+                p = profiles[col_name]
+                effective_type = p.data_type
+                if (
+                    not _is_numerical(effective_type)
+                    and not _is_datetime(effective_type)
+                    and 0 < p.distinct_count <= _CATEGORICAL_MAX_DISTINCT
+                ):
+                    safe = f'"{col_name}"'
+                    freq_rows = self._execute(
+                        conn,
+                        f'SELECT CAST({safe} AS TEXT), COUNT(*) AS freq '
+                        f'FROM "{table}" '
+                        f'WHERE {safe} IS NOT NULL '
+                        f'GROUP BY {safe} '
+                        f'ORDER BY freq DESC '
+                        f'LIMIT 20',
+                    )
+                    if freq_rows:
+                        total_non_null = total_rows - p.null_count
+                        p.top_categories = [str(r[0]) for r in freq_rows]
+                        p.top_category_freqs = [
+                            int(r[1]) / total_non_null if total_non_null > 0 else 0.0
+                            for r in freq_rows
+                        ]
+
+            # -- JSON schema discovery --
+            columns = [profiles[name] for name, _ in col_info]
+            json_schemas: dict[str, JsonColumnSchema] = {}
+
+            for col_name, lb_type in col_info:
+                p = profiles[col_name]
                 base_type = lb_type.upper().split("(")[0].strip()
                 if (
                     has_json
                     and base_type in _JSON_TYPES
-                    and col_profile.distinct_count > _JSON_CATEGORICAL_THRESHOLD
+                    and p.distinct_count > _JSON_CATEGORICAL_THRESHOLD
                     and total_rows > 0
                 ):
-                    total_json_rows = total_rows - col_profile.null_count
+                    total_json_rows = total_rows - p.null_count
                     if total_json_rows > 0:
                         try:
                             js = self._discover_json_schema(
@@ -261,118 +383,33 @@ class SQLiteProfiler:
         column_types_map: dict[str, dict[str, str]] | None = None,
     ) -> list[TableProfile]:
         column_types_map = column_types_map or {}
-        return [
-            self.profile_table(
-                database=database,
-                schema=schema,
-                table=table,
-                column_types=column_types_map.get(table),
-            )
-            for table in table_names
-        ]
-
-    # ------------------------------------------------------------------
-    # Per-column profiling
-    # ------------------------------------------------------------------
-
-    def _profile_column(
-        self,
-        conn: sqlite3.Connection,
-        table: str,
-        col_name: str,
-        lb_type: str,
-        total_rows: int,
-    ) -> ColumnProfile:
-        safe_col = f'"{col_name}"'
-
-        null_count = 0
-        distinct_count = 0
-        if total_rows > 0:
-            univ_rows = self._execute(
-                conn,
-                f'SELECT '
-                f'  SUM(CASE WHEN {safe_col} IS NULL THEN 1 ELSE 0 END), '
-                f'  COUNT(DISTINCT {safe_col}) '
-                f'FROM "{table}"',
-            )
-            if univ_rows:
-                null_count = int(univ_rows[0][0] or 0)
-                distinct_count = int(univ_rows[0][1] or 0)
-
-        null_rate = null_count / total_rows if total_rows > 0 else 0.0
-        cardinality_ratio = distinct_count / total_rows if total_rows > 0 else 0.0
-
-        profile = ColumnProfile(
-            column_name=col_name,
-            data_type=lb_type,
-            total_rows=total_rows,
-            null_count=null_count,
-            null_rate=null_rate,
-            distinct_count=distinct_count,
-            cardinality_ratio=cardinality_ratio,
-        )
-
-        if total_rows == 0:
-            return profile
-
-        profiled_numeric = False
-        if _is_numerical(lb_type):
-            num_rows = self._execute(
-                conn,
-                f'SELECT '
-                f'  MIN({safe_col}), MAX({safe_col}), AVG({safe_col}), '
-                f'  AVG({safe_col} * {safe_col}) '
-                f'FROM "{table}" '
-                f'WHERE {safe_col} IS NOT NULL',
-            )
-            if num_rows and num_rows[0][0] is not None:
-                try:
-                    profile.min_value = float(num_rows[0][0])
-                    profile.max_value = float(num_rows[0][1])
-                    profile.mean_value = float(num_rows[0][2])
-                    avg_val = float(num_rows[0][2])
-                    avg_sq = float(num_rows[0][3])
-                    variance = avg_sq - avg_val * avg_val
-                    profile.stddev_value = math.sqrt(max(variance, 0.0))
-                    profiled_numeric = True
-                except (ValueError, TypeError):
-                    logger.warning(
-                        "Column %s.%s is typed %s but contains non-numeric data; "
-                        "falling back to categorical profiling.",
-                        table, col_name, lb_type,
-                    )
-                    profile.data_type = "VARCHAR"
-                    lb_type = "VARCHAR"
-
-        if not profiled_numeric and _is_datetime(lb_type):
-            dt_rows = self._execute(
-                conn,
-                f'SELECT MIN({safe_col}), MAX({safe_col}) FROM "{table}"',
-            )
-            if dt_rows and dt_rows[0][0] is not None:
-                profile.min_datetime = str(dt_rows[0][0])
-                profile.max_datetime = str(dt_rows[0][1])
-
-        elif not profiled_numeric and not _is_datetime(lb_type):
-            if distinct_count <= _CATEGORICAL_MAX_DISTINCT and distinct_count > 0:
-                freq_rows = self._execute(
-                    conn,
-                    f'SELECT CAST({safe_col} AS TEXT), COUNT(*) AS freq '
-                    f'FROM "{table}" '
-                    f'WHERE {safe_col} IS NOT NULL '
-                    f'GROUP BY {safe_col} '
-                    f'ORDER BY freq DESC '
-                    f'LIMIT 20',
+        if len(table_names) <= 1:
+            return [
+                self.profile_table(
+                    database=database, schema=schema, table=table,
+                    column_types=column_types_map.get(table),
                 )
-                if freq_rows:
-                    total_non_null = total_rows - null_count
-                    profile.top_categories = [str(r[0]) for r in freq_rows]
-                    profile.top_category_freqs = [
-                        int(r[1]) / total_non_null if total_non_null > 0 else 0.0
-                        for r in freq_rows
-                    ]
+                for table in table_names
+            ]
 
-        return profile
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        max_workers = min(len(table_names), 4)
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            future_to_table = {
+                pool.submit(
+                    self.profile_table,
+                    database=database, schema=schema, table=table,
+                    column_types=column_types_map.get(table),
+                ): table
+                for table in table_names
+            }
+            results: dict[str, TableProfile] = {}
+            for future in as_completed(future_to_table):
+                table = future_to_table[future]
+                results[table] = future.result()
+
+        return [results[t] for t in table_names]
 
     # ------------------------------------------------------------------
     # JSON schema discovery (SQLite json_each/json_tree)

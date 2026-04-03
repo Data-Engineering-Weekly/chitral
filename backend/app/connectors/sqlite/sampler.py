@@ -98,14 +98,34 @@ class SQLiteSampler:
     ) -> list[TableSample]:
         row_counts = row_counts or {}
         json_schemas_map = json_schemas_map or {}
-        return [
-            self.sample_table(
-                database=database,
-                schema=schema,
-                table=table,
-                max_rows=max_rows,
-                estimated_row_count=row_counts.get(table),
-                json_schemas=json_schemas_map.get(table),
-            )
-            for table in table_names
-        ]
+        if len(table_names) <= 1:
+            return [
+                self.sample_table(
+                    database=database, schema=schema, table=table,
+                    max_rows=max_rows,
+                    estimated_row_count=row_counts.get(table),
+                    json_schemas=json_schemas_map.get(table),
+                )
+                for table in table_names
+            ]
+
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        max_workers = min(len(table_names), 4)
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            future_to_table = {
+                pool.submit(
+                    self.sample_table,
+                    database=database, schema=schema, table=table,
+                    max_rows=max_rows,
+                    estimated_row_count=row_counts.get(table),
+                    json_schemas=json_schemas_map.get(table),
+                ): table
+                for table in table_names
+            }
+            results: dict[str, TableSample] = {}
+            for future in as_completed(future_to_table):
+                table = future_to_table[future]
+                results[table] = future.result()
+
+        return [results[t] for t in table_names]
