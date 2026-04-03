@@ -96,14 +96,17 @@ class SDVSynthesizer(BaseSynthesizer):
         self._metadata: Any = None      # SDV MultiTableMetadata
         self._constraints: list[Any] = []
         self._constraint_pairs: list[dict] = []
-        # Columns registered as categorical — checked against actual data
-        # before fit() to prevent RDT FrequencyEncoder overflow.
         self._categorical_columns: set[tuple[str, str]] = set()
-        # table_name -> {col_name -> JsonColumnSchema} for post-synthesis reconstruction
         self._json_schemas: dict[str, dict[str, "JsonColumnSchema"]] = {}
         self._collect_json_schemas()
-        # Few-shot JSON samples for LLM prompting (populated during train())
         self._json_few_shot: dict[str, dict[str, list[dict]]] = {}
+
+        # Per-table training state (used when no relationships exist).
+        self._per_table_synths: dict[str, Any] = {}
+        # Column definitions and PKs recorded during metadata building,
+        # used to construct per-table Metadata for parallel training.
+        self._table_column_defs: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+        self._pk_map: dict[str, str] = {}
 
         self._metadata, self._constraints = self._build_metadata()
 
@@ -163,6 +166,9 @@ class SDVSynthesizer(BaseSynthesizer):
                         vcol_name = js.virtual_col_name(fi.key_path)
                         vcol_sdtype = _resolve_json_field_sdtype(fi, js.total_json_rows)
                         metadata.add_column(table_name=table_name, column_name=vcol_name, sdtype=vcol_sdtype)
+                        self._table_column_defs.setdefault(table_name, []).append(
+                            (vcol_name, {"sdtype": vcol_sdtype}),
+                        )
                         if vcol_sdtype == _SDTYPE_CATEGORICAL:
                             self._categorical_columns.add((table_name, vcol_name))
                     continue
@@ -180,6 +186,9 @@ class SDVSynthesizer(BaseSynthesizer):
                     col_kwargs["datetime_format"] = _datetime_format(f.data_type)
 
                 metadata.add_column(table_name=table_name, column_name=f.name, **col_kwargs)
+                self._table_column_defs.setdefault(table_name, []).append(
+                    (f.name, dict(col_kwargs)),
+                )
                 if sdtype == _SDTYPE_CATEGORICAL:
                     self._categorical_columns.add((table_name, f.name))
                 constraints.extend(col_constraints)
@@ -188,6 +197,7 @@ class SDVSynthesizer(BaseSynthesizer):
             pk_field = next((f for f in ds.fields if f.is_primary_key), None)
             if pk_field:
                 metadata.set_primary_key(table_name=table_name, column_name=pk_field.name)
+                self._pk_map[table_name] = pk_field.name
 
         # SDV requires parent PK and child FK to share the same sdtype;
         # parent PKs are registered as "id", so update each child FK column
@@ -624,22 +634,65 @@ class SDVSynthesizer(BaseSynthesizer):
         # a None value.
         self._fill_categorical_nulls(data)
 
-        synthesizer = HMASynthesizer(self._metadata)
-        if self._constraints:
-            try:
-                synthesizer.add_constraints(self._constraints)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Could not add all SDV constraints: %s", exc)
+        if not self._relationships and len(data) > 1:
+            self._train_parallel(data)
+        else:
+            synthesizer = HMASynthesizer(self._metadata)
+            if self._constraints:
+                try:
+                    synthesizer.add_constraints(self._constraints)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Could not add all SDV constraints: %s", exc)
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            synthesizer.fit(data)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                synthesizer.fit(data)
+
+            self._synthesizer = synthesizer
 
         # Clean up training data
         del data
         gc.collect()
 
-        self._synthesizer = synthesizer
+    # ------------------------------------------------------------------
+    # Parallel per-table training (no relationships)
+    # ------------------------------------------------------------------
+
+    def _train_parallel(self, data: dict[str, pd.DataFrame]) -> None:
+        """Fit independent per-table synthesizers concurrently.
+
+        Used when no relationships exist: each table's model is trained
+        in its own thread, giving near-linear speedup with table count.
+        """
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        from sdv.metadata import Metadata
+        from sdv.multi_table import HMASynthesizer
+
+        def _fit_one(table_name: str, df: pd.DataFrame) -> Any:
+            table_meta = Metadata()
+            table_meta.add_table(table_name)
+            for col_name, col_kwargs in self._table_column_defs.get(table_name, []):
+                table_meta.add_column(table_name, col_name, **col_kwargs)
+            pk = self._pk_map.get(table_name)
+            if pk:
+                table_meta.set_primary_key(table_name, pk)
+
+            synth = HMASynthesizer(table_meta)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                synth.fit({table_name: df})
+            return synth
+
+        max_workers = min(len(data), 4)
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = {
+                pool.submit(_fit_one, name, df): name
+                for name, df in data.items()
+            }
+            for future in as_completed(futures):
+                name = futures[future]
+                self._per_table_synths[name] = future.result()
 
     # ------------------------------------------------------------------
     # Generate
@@ -655,14 +708,20 @@ class SDVSynthesizer(BaseSynthesizer):
         Returns:
             SynthesisResult with DataFrames, quality score, and warnings.
         """
-        if self._synthesizer is None:
+        if self._synthesizer is None and not self._per_table_synths:
             raise RuntimeError("Call train() before generate().")
 
         warnings_list: list[str] = []
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            synthetic_data: dict[str, pd.DataFrame] = self._synthesizer.sample(scale=scale)
+            if self._per_table_synths:
+                synthetic_data: dict[str, pd.DataFrame] = {}
+                for table_name, synth in self._per_table_synths.items():
+                    result = synth.sample(scale=scale)
+                    synthetic_data[table_name] = result[table_name]
+            else:
+                synthetic_data = self._synthesizer.sample(scale=scale)
 
         # Enforce cross-table constraint columns (e.g. site_id co-match)
         synthetic_data = self._enforce_constraint_pairs(synthetic_data)

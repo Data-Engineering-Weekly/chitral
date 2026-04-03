@@ -171,14 +171,15 @@ class SnowflakeProfiler:
         column_types: dict[str, str] | None = None,
     ) -> TableProfile:
         """
-        Run aggregate queries against the full table.
+        Run aggregate queries against the full table using batched SQL
+        to minimize round-trips.
 
         Args:
             database: Snowflake database name.
             schema:   Snowflake schema name.
             table:    Table name.
             column_types: Optional dict mapping column_name -> SynthLayer data_type.
-                          If not provided, all columns are treated as VARCHAR.
+                          If not provided, Snowflake DATA_TYPE is used.
 
         Returns:
             TableProfile with one ColumnProfile per column.
@@ -188,12 +189,9 @@ class SnowflakeProfiler:
 
         conn = self._get_connection()
         try:
-            # ---- 1. Total row count ----
             row_count_rows = self._execute(conn, f"SELECT COUNT(*) FROM {fqn}")  # noqa: S608
             total_rows: int = row_count_rows[0][0] if row_count_rows else 0
 
-            # ---- 2. Per-column universal aggregates ----
-            # Fetch column list from INFORMATION_SCHEMA
             col_rows = self._execute(
                 conn,
                 f"""
@@ -206,29 +204,146 @@ class SnowflakeProfiler:
                 {"schema": schema.upper(), "table": table.upper()},
             )
 
-            columns: list[ColumnProfile] = []
+            col_info: list[tuple[str, str]] = []
+            for col_name, raw_sf_type in col_rows:
+                lb_type = column_types.get(
+                    col_name, column_types.get(col_name.upper(), raw_sf_type),
+                )
+                col_info.append((col_name, lb_type))
+
+            if total_rows == 0:
+                columns = [
+                    ColumnProfile(
+                        column_name=name, data_type=lb_type, total_rows=0,
+                        null_count=0, null_rate=0.0, distinct_count=0,
+                        cardinality_ratio=0.0,
+                    )
+                    for name, lb_type in col_info
+                ]
+                return TableProfile(
+                    table_name=table, schema_name=schema, database=database,
+                    total_rows=0, columns=columns,
+                )
+
+            # -- Batch 1: null counts + distinct counts for ALL columns --
+            univ_parts: list[str] = []
+            for col_name, _ in col_info:
+                safe = f'"{col_name}"'
+                univ_parts.append(f'COUNT_IF({safe} IS NULL)')
+                univ_parts.append(f'COUNT(DISTINCT {safe})')
+
+            univ_row = self._execute(
+                conn,
+                f"SELECT {', '.join(univ_parts)} FROM {fqn}",  # noqa: S608
+            )[0]
+
+            profiles: dict[str, ColumnProfile] = {}
+            for i, (col_name, lb_type) in enumerate(col_info):
+                null_count = int(univ_row[i * 2] or 0)
+                distinct_count = int(univ_row[i * 2 + 1] or 0)
+                profiles[col_name] = ColumnProfile(
+                    column_name=col_name,
+                    data_type=lb_type,
+                    total_rows=total_rows,
+                    null_count=null_count,
+                    null_rate=null_count / total_rows,
+                    distinct_count=distinct_count,
+                    cardinality_ratio=distinct_count / total_rows,
+                )
+
+            # -- Batch 2: numeric stats (min/max/avg/stddev) --
+            numeric_cols = [
+                name for name, lb_type in col_info if _is_numerical(lb_type)
+            ]
+            if numeric_cols:
+                num_parts: list[str] = []
+                for col_name in numeric_cols:
+                    safe = f'"{col_name}"'
+                    num_parts.extend([
+                        f'MIN({safe})', f'MAX({safe})',
+                        f'AVG({safe})', f'STDDEV({safe})',
+                    ])
+                num_row = self._execute(
+                    conn,
+                    f"SELECT {', '.join(num_parts)} FROM {fqn}",  # noqa: S608
+                )[0]
+
+                for i, col_name in enumerate(numeric_cols):
+                    p = profiles[col_name]
+                    offset = i * 4
+                    if num_row[offset] is not None:
+                        p.min_value = float(num_row[offset])
+                        p.max_value = float(num_row[offset + 1])
+                        p.mean_value = float(num_row[offset + 2])
+                        p.stddev_value = (
+                            float(num_row[offset + 3])
+                            if num_row[offset + 3] is not None
+                            else None
+                        )
+
+            # -- Batch 3: datetime stats (min/max) --
+            datetime_cols = [
+                name for name, lb_type in col_info if _is_datetime(lb_type)
+            ]
+            if datetime_cols:
+                dt_parts: list[str] = []
+                for col_name in datetime_cols:
+                    safe = f'"{col_name}"'
+                    dt_parts.extend([
+                        f'MIN({safe})::VARCHAR', f'MAX({safe})::VARCHAR',
+                    ])
+                dt_row = self._execute(
+                    conn,
+                    f"SELECT {', '.join(dt_parts)} FROM {fqn}",  # noqa: S608
+                )[0]
+
+                for i, col_name in enumerate(datetime_cols):
+                    p = profiles[col_name]
+                    offset = i * 2
+                    if dt_row[offset] is not None:
+                        p.min_datetime = str(dt_row[offset])
+                        p.max_datetime = str(dt_row[offset + 1])
+
+            # -- Per-column: categorical top-N (requires GROUP BY) --
+            for col_name, _ in col_info:
+                p = profiles[col_name]
+                effective_type = p.data_type
+                if (
+                    not _is_numerical(effective_type)
+                    and not _is_datetime(effective_type)
+                    and 0 < p.distinct_count <= _CATEGORICAL_MAX_DISTINCT
+                ):
+                    safe = f'"{col_name}"'
+                    freq_rows = self._execute(
+                        conn,
+                        f"SELECT {safe}::VARCHAR, COUNT(*) AS freq "
+                        f"FROM {fqn} "
+                        f"WHERE {safe} IS NOT NULL "
+                        f"GROUP BY {safe} "
+                        f"ORDER BY freq DESC "
+                        f"LIMIT 20",  # noqa: S608
+                    )
+                    if freq_rows:
+                        total_non_null = total_rows - p.null_count
+                        p.top_categories = [str(r[0]) for r in freq_rows]
+                        p.top_category_freqs = [
+                            int(r[1]) / total_non_null if total_non_null > 0 else 0.0
+                            for r in freq_rows
+                        ]
+
+            # -- JSON schema discovery --
+            columns = [profiles[name] for name, _ in col_info]
             json_schemas: dict[str, JsonColumnSchema] = {}
 
-            for (col_name, raw_sf_type) in col_rows:
-                lb_type = column_types.get(col_name, column_types.get(col_name.upper(), raw_sf_type))
-
-                col_profile = self._profile_column(
-                    conn=conn,
-                    fqn=fqn,
-                    col_name=col_name,
-                    lb_type=lb_type,
-                    total_rows=total_rows,
-                )
-                columns.append(col_profile)
-
-                # JSON schema discovery for semi-structured columns
+            for col_name, lb_type in col_info:
+                p = profiles[col_name]
                 base_type = lb_type.upper().split("(")[0].strip()
                 if (
                     base_type in _JSON_TYPES
-                    and col_profile.distinct_count > _JSON_CATEGORICAL_THRESHOLD
+                    and p.distinct_count > _JSON_CATEGORICAL_THRESHOLD
                     and total_rows > 0
                 ):
-                    total_json_rows = total_rows - col_profile.null_count
+                    total_json_rows = total_rows - p.null_count
                     if total_json_rows > 0:
                         try:
                             js = discover_json_schema(
@@ -265,122 +380,36 @@ class SnowflakeProfiler:
         column_types_map: dict[str, dict[str, str]] | None = None,
     ) -> list[TableProfile]:
         """
-        Profile all listed tables sequentially.
+        Profile listed tables concurrently (up to 4 at a time).
 
         Args:
             column_types_map: Optional dict of table_name -> {col_name -> SynthLayer type}.
         """
         column_types_map = column_types_map or {}
-        return [
-            self.profile_table(
-                database=database,
-                schema=schema,
-                table=table,
-                column_types=column_types_map.get(table),
-            )
-            for table in table_names
-        ]
+        if len(table_names) <= 1:
+            return [
+                self.profile_table(
+                    database=database, schema=schema, table=table,
+                    column_types=column_types_map.get(table),
+                )
+                for table in table_names
+            ]
 
-    # ------------------------------------------------------------------
-    # Internal per-column profiling
-    # ------------------------------------------------------------------
+        from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    def _profile_column(
-        self,
-        conn: Any,
-        fqn: str,
-        col_name: str,
-        lb_type: str,
-        total_rows: int,
-    ) -> ColumnProfile:
-        safe_col = f'"{col_name}"'
+        max_workers = min(len(table_names), 4)
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            future_to_table = {
+                pool.submit(
+                    self.profile_table,
+                    database=database, schema=schema, table=table,
+                    column_types=column_types_map.get(table),
+                ): table
+                for table in table_names
+            }
+            results: dict[str, TableProfile] = {}
+            for future in as_completed(future_to_table):
+                table = future_to_table[future]
+                results[table] = future.result()
 
-        # Universal aggregates
-        null_count = 0
-        distinct_count = 0
-        if total_rows > 0:
-            univ_rows = self._execute(
-                conn,
-                f"""
-                SELECT
-                    COUNT_IF({safe_col} IS NULL) AS null_count,
-                    COUNT(DISTINCT {safe_col})   AS distinct_count
-                FROM {fqn}
-                """,  # noqa: S608
-            )
-            if univ_rows:
-                null_count = int(univ_rows[0][0] or 0)
-                distinct_count = int(univ_rows[0][1] or 0)
-
-        null_rate = null_count / total_rows if total_rows > 0 else 0.0
-        cardinality_ratio = distinct_count / total_rows if total_rows > 0 else 0.0
-
-        profile = ColumnProfile(
-            column_name=col_name,
-            data_type=lb_type,
-            total_rows=total_rows,
-            null_count=null_count,
-            null_rate=null_rate,
-            distinct_count=distinct_count,
-            cardinality_ratio=cardinality_ratio,
-        )
-
-        if total_rows == 0:
-            return profile
-
-        # Numerical aggregates
-        if _is_numerical(lb_type):
-            num_rows = self._execute(
-                conn,
-                f"""
-                SELECT
-                    MIN({safe_col})    AS min_val,
-                    MAX({safe_col})    AS max_val,
-                    AVG({safe_col})    AS mean_val,
-                    STDDEV({safe_col}) AS stddev_val
-                FROM {fqn}
-                """,  # noqa: S608
-            )
-            if num_rows and num_rows[0][0] is not None:
-                profile.min_value = float(num_rows[0][0])
-                profile.max_value = float(num_rows[0][1])
-                profile.mean_value = float(num_rows[0][2])
-                profile.stddev_value = float(num_rows[0][3]) if num_rows[0][3] is not None else None
-
-        # Datetime aggregates
-        elif _is_datetime(lb_type):
-            dt_rows = self._execute(
-                conn,
-                f"""
-                SELECT
-                    MIN({safe_col})::VARCHAR AS min_dt,
-                    MAX({safe_col})::VARCHAR AS max_dt
-                FROM {fqn}
-                """,  # noqa: S608
-            )
-            if dt_rows and dt_rows[0][0] is not None:
-                profile.min_datetime = str(dt_rows[0][0])
-                profile.max_datetime = str(dt_rows[0][1])
-
-        # Low-cardinality VARCHAR — fetch top-20 categories
-        elif distinct_count <= _CATEGORICAL_MAX_DISTINCT and distinct_count > 0:
-            freq_rows = self._execute(
-                conn,
-                f"""
-                SELECT {safe_col}::VARCHAR, COUNT(*) AS freq
-                FROM {fqn}
-                WHERE {safe_col} IS NOT NULL
-                GROUP BY {safe_col}
-                ORDER BY freq DESC
-                LIMIT 20
-                """,  # noqa: S608
-            )
-            if freq_rows:
-                total_non_null = total_rows - null_count
-                profile.top_categories = [str(r[0]) for r in freq_rows]
-                profile.top_category_freqs = [
-                    int(r[1]) / total_non_null if total_non_null > 0 else 0.0
-                    for r in freq_rows
-                ]
-
-        return profile
+        return [results[t] for t in table_names]
