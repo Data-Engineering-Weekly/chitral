@@ -251,9 +251,9 @@ $RECYCLE.BIN/
 # ===========================
 
 # SQLite databases (keep in development, ignore in production)
-*.db
-*.sqlite
-*.sqlite3
+#*.db
+#*.sqlite
+#*.sqlite3
 
 # Logs
 logs/
