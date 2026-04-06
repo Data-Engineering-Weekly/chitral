@@ -16,17 +16,15 @@ import math
 import sqlite3
 from typing import Any
 
-from app.connectors.base import ConnectorError
+from app.connectors.base import BaseProfiler, ConnectorError
 from app.connectors.snowflake.profiler import ColumnProfile, TableProfile
 from app.connectors.snowflake.json_flattener import JsonColumnSchema, JsonFieldInfo
+from app.connectors.sqlite.client import detect_json_columns
+from app.connectors.types import is_datetime, is_json, is_numerical
 
 logger = logging.getLogger(__name__)
 
 _META_TABLE = "_synthlayer_column_types"
-
-_NUMERICAL_TYPES = {"INTEGER", "BIGINT", "FLOAT", "DECIMAL", "NUMBER", "INT", "DOUBLE", "REAL"}
-_DATETIME_TYPES = {"DATE", "TIMESTAMP", "DATETIME", "TIMESTAMP_NTZ", "TIMESTAMP_TZ", "TIMESTAMP_LTZ"}
-_JSON_TYPES = {"JSON", "VARIANT", "OBJECT", "ARRAY"}
 
 _CATEGORICAL_MAX_DISTINCT = 500
 _JSON_CATEGORICAL_THRESHOLD = 50
@@ -37,19 +35,7 @@ _DEFAULT_MAX_VIRTUAL_COLS = 50
 _LOW_CARDINALITY_THRESHOLD = 500
 
 
-def _is_numerical(data_type: str) -> bool:
-    return data_type.upper().split("(")[0].strip() in _NUMERICAL_TYPES
-
-
-def _is_datetime(data_type: str) -> bool:
-    return data_type.upper().split("(")[0].strip() in _DATETIME_TYPES
-
-
-def _is_json(data_type: str) -> bool:
-    return data_type.upper().split("(")[0].strip() in _JSON_TYPES
-
-
-class SQLiteProfiler:
+class SQLiteProfiler(BaseProfiler):
     """
     Runs aggregate SQL queries against a SQLite database to produce
     ColumnProfile / TableProfile objects identical to SnowflakeProfiler output.
@@ -119,58 +105,11 @@ class SQLiteProfiler:
                 text_cols.append(row[1])
 
         if text_cols:
-            json_cols = self._detect_json_columns(conn, table, text_cols)
+            json_cols = detect_json_columns(conn, table, text_cols)
             for col_name in json_cols:
                 col_types[col_name] = "VARIANT"
 
         return col_types
-
-    def _detect_json_columns(
-        self,
-        conn: sqlite3.Connection,
-        table: str,
-        text_columns: list[str],
-        sample_size: int = 20,
-        threshold: float = 0.8,
-    ) -> list[str]:
-        """Sample a few non-null rows per TEXT column and check for valid JSON.
-
-        A column is classified as JSON if >= *threshold* of sampled non-null
-        values are valid JSON objects or arrays.
-        """
-        detected: list[str] = []
-        for col_name in text_columns:
-            safe = f'"{col_name}"'
-            try:
-                rows = conn.execute(
-                    f"SELECT {safe} FROM \"{table}\" "
-                    f"WHERE {safe} IS NOT NULL AND {safe} != '' "
-                    f"LIMIT {sample_size}",
-                ).fetchall()
-            except Exception:  # noqa: BLE001
-                continue
-
-            if not rows:
-                continue
-
-            json_count = 0
-            for (val,) in rows:
-                s = str(val).strip()
-                if s and s[0] in ('{', '['):
-                    try:
-                        json.loads(s)
-                        json_count += 1
-                    except (json.JSONDecodeError, ValueError):
-                        pass
-
-            if json_count / len(rows) >= threshold:
-                detected.append(col_name)
-                logger.info(
-                    "Auto-detected JSON column: %s.%s (%d/%d sampled rows are valid JSON)",
-                    table, col_name, json_count, len(rows),
-                )
-
-        return detected
 
     def _has_json_support(self, conn: sqlite3.Connection) -> bool:
         try:
@@ -254,7 +193,7 @@ class SQLiteProfiler:
 
             # -- Batch 2: numeric stats (min/max/avg/stddev) --
             numeric_cols = [
-                name for name, lb_type in col_info if _is_numerical(lb_type)
+                name for name, lb_type in col_info if is_numerical(lb_type)
             ]
             if numeric_cols:
                 num_parts: list[str] = []
@@ -291,7 +230,7 @@ class SQLiteProfiler:
 
             # -- Batch 3: datetime stats (min/max) --
             datetime_cols = [
-                name for name, lb_type in col_info if _is_datetime(lb_type)
+                name for name, lb_type in col_info if is_datetime(lb_type)
             ]
             if datetime_cols:
                 dt_parts: list[str] = []
@@ -314,8 +253,8 @@ class SQLiteProfiler:
                 p = profiles[col_name]
                 effective_type = p.data_type
                 if (
-                    not _is_numerical(effective_type)
-                    and not _is_datetime(effective_type)
+                    not is_numerical(effective_type)
+                    and not is_datetime(effective_type)
                     and 0 < p.distinct_count <= _CATEGORICAL_MAX_DISTINCT
                 ):
                     safe = f'"{col_name}"'
@@ -342,10 +281,9 @@ class SQLiteProfiler:
 
             for col_name, lb_type in col_info:
                 p = profiles[col_name]
-                base_type = lb_type.upper().split("(")[0].strip()
                 if (
                     has_json
-                    and base_type in _JSON_TYPES
+                    and is_json(lb_type)
                     and p.distinct_count > _JSON_CATEGORICAL_THRESHOLD
                     and total_rows > 0
                 ):
@@ -375,41 +313,7 @@ class SQLiteProfiler:
         finally:
             conn.close()
 
-    def profile_tables(
-        self,
-        database: str,
-        schema: str,
-        table_names: list[str],
-        column_types_map: dict[str, dict[str, str]] | None = None,
-    ) -> list[TableProfile]:
-        column_types_map = column_types_map or {}
-        if len(table_names) <= 1:
-            return [
-                self.profile_table(
-                    database=database, schema=schema, table=table,
-                    column_types=column_types_map.get(table),
-                )
-                for table in table_names
-            ]
-
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-
-        max_workers = min(len(table_names), 4)
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            future_to_table = {
-                pool.submit(
-                    self.profile_table,
-                    database=database, schema=schema, table=table,
-                    column_types=column_types_map.get(table),
-                ): table
-                for table in table_names
-            }
-            results: dict[str, TableProfile] = {}
-            for future in as_completed(future_to_table):
-                table = future_to_table[future]
-                results[table] = future.result()
-
-        return [results[t] for t in table_names]
+    # profile_tables is inherited from BaseProfiler
 
     # ------------------------------------------------------------------
     # JSON schema discovery (SQLite json_each/json_tree)

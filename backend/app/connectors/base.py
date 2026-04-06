@@ -144,6 +144,64 @@ class BaseRelationshipInferrer(ABC):
 
 
 # ---------------------------------------------------------------------------
+# BaseProfiler — aggregate profiling (shared concurrent wrapper)
+# ---------------------------------------------------------------------------
+
+class BaseProfiler:
+    """Provides concurrent ``profile_tables`` from single-table ``profile_table``.
+
+    Subclasses must implement ``profile_table``.  The ``profile_tables``
+    method handles the one-vs-many dispatch and bounded concurrency so
+    that Snowflake and SQLite profilers share the same logic.
+    """
+
+    def profile_table(
+        self,
+        database: str,
+        schema: str,
+        table: str,
+        column_types: dict[str, str] | None = None,
+    ) -> "TableProfile":
+        raise NotImplementedError
+
+    def profile_tables(
+        self,
+        database: str,
+        schema: str,
+        table_names: list[str],
+        column_types_map: dict[str, dict[str, str]] | None = None,
+    ) -> "list[TableProfile]":
+        column_types_map = column_types_map or {}
+        if len(table_names) <= 1:
+            return [
+                self.profile_table(
+                    database=database, schema=schema, table=table,
+                    column_types=column_types_map.get(table),
+                )
+                for table in table_names
+            ]
+
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        max_workers = min(len(table_names), 4)
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            future_to_table = {
+                pool.submit(
+                    self.profile_table,
+                    database=database, schema=schema, table=table,
+                    column_types=column_types_map.get(table),
+                ): table
+                for table in table_names
+            }
+            results: dict[str, "TableProfile"] = {}
+            for future in as_completed(future_to_table):
+                table = future_to_table[future]
+                results[table] = future.result()
+
+        return [results[t] for t in table_names]
+
+
+# ---------------------------------------------------------------------------
 # SynthesisResult — shared output type
 # ---------------------------------------------------------------------------
 

@@ -183,34 +183,7 @@ class SnowflakeRelationshipInferrer(BaseRelationshipInferrer):
         self._config = config
 
     def _get_connection(self) -> Any:
-        """Reuse the same connection helper logic as SnowflakeConnector."""
-        try:
-            import snowflake.connector
-        except ImportError as exc:
-            raise ConnectorError(
-                "Snowflake connector is not installed. "
-                "Run: uv sync --extra connectors",
-                str(exc),
-            )
-        params: dict[str, Any] = {
-            "account": self._config.account,
-            "user": self._config.user,
-            "password": self._config.password,
-            "warehouse": self._config.warehouse,
-            "login_timeout": 10,
-            "network_timeout": 60,  # query log fetching can be slow
-        }
-        if self._config.role:
-            params["role"] = self._config.role
-        if self._config.database:
-            params["database"] = self._config.database
-        try:
-            return snowflake.connector.connect(**params)
-        except Exception as exc:
-            raise ConnectorError(
-                "Could not connect to Snowflake.",
-                str(exc),
-            ) from exc
+        return self._config.connect(network_timeout=60)
 
     def fetch_query_logs(
         self,

@@ -49,34 +49,7 @@ class SnowflakeSampler:
     # ------------------------------------------------------------------
 
     def _get_connection(self) -> Any:
-        try:
-            import snowflake.connector
-        except ImportError as e:
-            raise ConnectorError(
-                "Snowflake connector is not installed. Run: uv sync --extra connectors",
-                str(e),
-            )
-
-        params: dict[str, Any] = {
-            "account": self._config.account,
-            "user": self._config.user,
-            "password": self._config.password,
-            "warehouse": self._config.warehouse,
-            "login_timeout": 10,
-            "network_timeout": 120,
-        }
-        if self._config.role:
-            params["role"] = self._config.role
-        if self._config.database:
-            params["database"] = self._config.database
-
-        try:
-            return snowflake.connector.connect(**params)
-        except Exception as exc:
-            raise ConnectorError(
-                "Could not connect to Snowflake for sampling.",
-                str(exc),
-            ) from exc
+        return self._config.connect(network_timeout=120)
 
     def _execute_df(self, conn: Any, sql: str, params: dict | None = None) -> pd.DataFrame:
         try:
