@@ -192,7 +192,7 @@ class SQLiteConnector(BaseConnector):
                 ))
 
             if text_cols and not meta_types:
-                json_cols = _detect_json_columns(conn, table, text_cols)
+                json_cols = detect_json_columns(conn, table, text_cols)
                 for f in fields:
                     if f.name in json_cols:
                         f.data_type = "VARIANT"
@@ -202,7 +202,7 @@ class SQLiteConnector(BaseConnector):
             conn.close()
 
 
-def _detect_json_columns(
+def detect_json_columns(
     conn: sqlite3.Connection,
     table: str,
     text_columns: list[str],

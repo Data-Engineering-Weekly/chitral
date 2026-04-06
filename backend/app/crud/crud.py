@@ -295,38 +295,6 @@ def search_datasets(db: Session, query: str) -> List[Dataset]:
 
 # ==================== Lineage Traversal ====================
 
-def _traverse_upstream(db: Session, node_id: str, depth: int, visited_nodes: set, visited_edges: set):
-    """Recursively traverse upstream dependencies"""
-    if depth <= 0:
-        return
-    
-    # Find edges where this node is the target
-    edges = db.query(Relationship).filter(Relationship.target_id == node_id).all()
-    
-    for edge in edges:
-        visited_edges.add(edge.id)
-        if edge.source_id not in visited_nodes:
-            visited_nodes.add(edge.source_id)
-            _traverse_upstream(db, edge.source_id, depth - 1, visited_nodes, visited_edges)
-
-def _traverse_downstream(db: Session, node_id: str, depth: int, visited_nodes: set, visited_edges: set, include_metrics: bool):
-    """Recursively traverse downstream dependencies"""
-    if depth <= 0:
-        return
-    
-    # Find edges where this node is the source
-    edges = db.query(Relationship).filter(Relationship.source_id == node_id).all()
-    
-    for edge in edges:
-        visited_edges.add(edge.id)
-        # Skip metrics if not included
-        if not include_metrics and edge.target_id.startswith('metric-'):
-            continue
-        
-        if edge.target_id not in visited_nodes:
-            visited_nodes.add(edge.target_id)
-            _traverse_downstream(db, edge.target_id, depth - 1, visited_nodes, visited_edges, include_metrics)
-
 def get_dataset_lineage(
     db: Session,
     dataset_id: str,
@@ -334,53 +302,74 @@ def get_dataset_lineage(
     downstream_depth: int = 2,
     include_metrics: bool = True
 ) -> dict:
-    """Get lineage graph for a dataset"""
-    
-    visited_nodes = set()
-    visited_edges = set()
-    
-    # Get focus dataset
+    """Get lineage graph for a dataset.
+
+    Loads all relationships once and builds in-memory adjacency lists
+    so the traversal requires no additional DB round-trips.
+    """
+    from collections import defaultdict, deque
+
     focus = db.query(Dataset).filter(Dataset.id == dataset_id).first()
     if not focus:
         raise ValueError(f"Dataset {dataset_id} not found")
-    
-    visited_nodes.add(dataset_id)
-    
-    # Traverse upstream
-    _traverse_upstream(db, dataset_id, upstream_depth, visited_nodes, visited_edges)
-    
-    # Traverse downstream
-    _traverse_downstream(db, dataset_id, downstream_depth, visited_nodes, visited_edges, include_metrics)
-    
-    # Fetch all nodes (datasets)
+
+    all_rels = db.query(Relationship).all()
+
+    children_of: dict[str, list] = defaultdict(list)
+    parents_of: dict[str, list] = defaultdict(list)
+    for rel in all_rels:
+        children_of[rel.source_id].append(rel)
+        parents_of[rel.target_id].append(rel)
+
+    visited_nodes: set[str] = {dataset_id}
+    visited_edges: set[str] = set()
+
+    # BFS upstream
+    queue: deque[tuple[str, int]] = deque([(dataset_id, upstream_depth)])
+    while queue:
+        node_id, depth = queue.popleft()
+        if depth <= 0:
+            continue
+        for rel in parents_of[node_id]:
+            visited_edges.add(rel.id)
+            if rel.source_id not in visited_nodes:
+                visited_nodes.add(rel.source_id)
+                queue.append((rel.source_id, depth - 1))
+
+    # BFS downstream
+    queue = deque([(dataset_id, downstream_depth)])
+    while queue:
+        node_id, depth = queue.popleft()
+        if depth <= 0:
+            continue
+        for rel in children_of[node_id]:
+            visited_edges.add(rel.id)
+            if not include_metrics and rel.target_id.startswith('metric-'):
+                continue
+            if rel.target_id not in visited_nodes:
+                visited_nodes.add(rel.target_id)
+                queue.append((rel.target_id, depth - 1))
+
     dataset_nodes = db.query(Dataset).filter(Dataset.id.in_(visited_nodes)).all()
-    
-    # Fetch metrics if included
+
     if include_metrics:
-        # Find metric IDs from edges
-        metric_ids = set()
-        for edge_id in visited_edges:
-            edge = db.query(Relationship).filter(Relationship.id == edge_id).first()
-            if edge and edge.target_id.startswith('metric-'):
-                metric_ids.add(edge.target_id)
-        
+        metric_ids = {
+            rel.target_id for rel in all_rels
+            if rel.id in visited_edges and rel.target_id.startswith('metric-')
+        }
         metrics = db.query(Metric).filter(Metric.id.in_(metric_ids)).all() if metric_ids else []
     else:
         metrics = []
-    
-    # Fetch edges
-    edges = db.query(Relationship).filter(Relationship.id.in_(visited_edges)).all()
-    
-    # Convert to dict format
+
+    edges = db.query(Relationship).filter(Relationship.id.in_(visited_edges)).all() if visited_edges else []
+
     all_nodes = [d.to_dict() for d in dataset_nodes] + [m.to_dict() for m in metrics]
-    
-    # Add type field for frontend
     for node in all_nodes:
-        if 'formula' in node:  # It's a metric
+        if 'formula' in node:
             node['type'] = 'metric'
-        else:  # It's a dataset
+        else:
             node['type'] = 'dataset'
-    
+
     return {
         "focus_node": focus.to_dict(),
         "nodes": all_nodes,

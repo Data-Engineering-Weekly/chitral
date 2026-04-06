@@ -30,6 +30,13 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from app.connectors.base import BaseSynthesizer, SynthesisResult
+from app.connectors.types import (
+    BOOLEAN_TYPES,
+    DATETIME_TYPES,
+    JSON_TYPES,
+    NUMERICAL_TYPES,
+    base_type,
+)
 
 if TYPE_CHECKING:
     from app.connectors.snowflake.json_flattener import JsonColumnSchema, JsonFieldInfo
@@ -50,11 +57,6 @@ _SDTYPE_BOOLEAN = "boolean"
 _SDTYPE_DATETIME = "datetime"
 _SDTYPE_ID = "id"
 
-# SynthLayer type families
-_NUMERICAL_LB_TYPES = {"INTEGER", "BIGINT", "INT", "FLOAT", "DOUBLE", "REAL", "DECIMAL", "NUMBER"}
-_DATETIME_LB_TYPES = {"DATE", "TIMESTAMP", "DATETIME", "TIMESTAMP_NTZ", "TIMESTAMP_TZ", "TIMESTAMP_LTZ"}
-_BOOLEAN_LB_TYPES = {"BOOLEAN", "BOOL"}
-
 # Cardinality thresholds for categorical vs text classification.
 # A column is categorical only when BOTH conditions are met:
 #   1. cardinality_ratio <= _CATEGORICAL_RATIO_THRESHOLD  (low relative cardinality)
@@ -63,8 +65,6 @@ _BOOLEAN_LB_TYPES = {"BOOLEAN", "BOOL"}
 # large interval maps.
 _CATEGORICAL_RATIO_THRESHOLD = 0.05
 _CATEGORICAL_MAX_DISTINCT = 500
-
-_JSON_LB_TYPES = {"JSON", "VARIANT", "OBJECT", "ARRAY"}
 
 
 # ---------------------------------------------------------------------------
@@ -153,10 +153,10 @@ class SDVSynthesizer(BaseSynthesizer):
             for f in ds.fields:
                 col_profile = profile.get_column(f.name) if profile else None
                 effective_type = col_profile.data_type if col_profile else f.data_type
-                base_type = effective_type.upper().split("(")[0].strip()
+                bt = base_type(effective_type)
 
                 # JSON column with discovered schema
-                if base_type in _JSON_LB_TYPES and f.name in table_json_schemas:
+                if bt in JSON_TYPES and f.name in table_json_schemas:
                     if self._llm_generator is not None:
                         # LLM handles this column — skip it in SDV metadata
                         continue
@@ -219,73 +219,40 @@ class SDVSynthesizer(BaseSynthesizer):
             if not parent_name or not child_name:
                 continue
 
+            parent_col, child_col = _resolve_join_columns(rel)
+            if not parent_col or not child_col:
+                logger.warning(
+                    "Skipping relationship %s→%s: no join columns specified.",
+                    parent_name, child_name,
+                )
+                continue
+
+            try:
+                metadata.add_relationship(
+                    parent_table_name=parent_name,
+                    parent_primary_key=parent_col,
+                    child_table_name=child_name,
+                    child_foreign_key=child_col,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not add SDV relationship %s→%s: %s", parent_name, child_name, exc)
+
+            # Track constraint column pairs for post-processing enforcement.
+            # FixedCombinations is intentionally skipped: FK columns use
+            # sdtype 'id', which is incompatible with FixedCombinations
+            # (requires 'boolean'/'categorical').  _enforce_constraint_pairs
+            # handles co-match enforcement after synthesis instead.
             column_pairs = getattr(rel, "column_pairs", None) or []
-
-            if column_pairs:
-                # New structured column_pairs model
-                join_keys = [cp for cp in column_pairs if cp.get("role") == "join_key"]
-                constraint_cols = [cp for cp in column_pairs if cp.get("role") == "constraint"]
-
-                if not join_keys:
-                    logger.warning(
-                        "Skipping relationship %s→%s: no join_key column pair.",
-                        parent_name, child_name,
-                    )
-                    continue
-
-                # SDV supports one FK per relationship; use the first join_key
-                pk = join_keys[0]
-                try:
-                    metadata.add_relationship(
-                        parent_table_name=parent_name,
-                        parent_primary_key=pk["source_column"],
-                        child_table_name=child_name,
-                        child_foreign_key=pk["target_column"],
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Could not add SDV relationship %s→%s: %s", parent_name, child_name, exc)
-
-                # Track constraint column pairs for post-processing enforcement.
-                # FixedCombinations is intentionally skipped: FK columns use
-                # sdtype 'id', which is incompatible with FixedCombinations
-                # (requires 'boolean'/'categorical').  _enforce_constraint_pairs
-                # handles co-match enforcement after synthesis instead.
-                for cc in constraint_cols:
+            for cc in column_pairs:
+                if cc.get("role") == "constraint":
                     self._constraint_pairs.append({
                         "parent_table": parent_name,
                         "child_table": child_name,
-                        "parent_join_col": pk["source_column"],
-                        "child_join_col": pk["target_column"],
+                        "parent_join_col": parent_col,
+                        "child_join_col": child_col,
                         "parent_constraint_col": cc["source_column"],
                         "child_constraint_col": cc["target_column"],
                     })
-            else:
-                # Legacy: fall back to handle parsing / source_column fields
-                parent_col = (
-                    _parse_handle_column(rel.source_handle or "")
-                    or getattr(rel, "source_column", None)
-                    or ""
-                )
-                child_col = (
-                    _parse_handle_column(rel.target_handle or "")
-                    or getattr(rel, "target_column", None)
-                    or ""
-                )
-                if not parent_col or not child_col:
-                    logger.warning(
-                        "Skipping relationship %s→%s: no join columns specified.",
-                        parent_name, child_name,
-                    )
-                    continue
-                try:
-                    metadata.add_relationship(
-                        parent_table_name=parent_name,
-                        parent_primary_key=parent_col,
-                        child_table_name=child_name,
-                        child_foreign_key=child_col,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Could not add SDV relationship %s→%s: %s", parent_name, child_name, exc)
 
         # Enforce: if any table has JSON columns with discovered schemas,
         # an LLM generator is required.
@@ -310,7 +277,7 @@ class SDVSynthesizer(BaseSynthesizer):
         is_fk: bool = False,
     ) -> tuple[str, list[Any]]:
         """Return (sdtype, constraints_list) for a single column."""
-        base_type = lb_type.upper().split("(")[0].strip()
+        bt = base_type(lb_type)
         constraints: list[Any] = []
 
         # Primary key → id sdtype (SDV treats these as opaque identifiers)
@@ -318,7 +285,7 @@ class SDVSynthesizer(BaseSynthesizer):
             return _SDTYPE_ID, []
 
         # Numerical — skip constraints for FK columns (will be changed to 'id')
-        if base_type in _NUMERICAL_LB_TYPES:
+        if bt in NUMERICAL_TYPES:
             if not is_fk and col_profile and col_profile.min_value is not None and col_profile.max_value is not None:
                 try:
                     from sdv.constraints import ScalarRange
@@ -334,16 +301,16 @@ class SDVSynthesizer(BaseSynthesizer):
             return _SDTYPE_NUMERICAL, constraints
 
         # Boolean
-        if base_type in _BOOLEAN_LB_TYPES:
+        if bt in BOOLEAN_TYPES:
             return _SDTYPE_BOOLEAN, []
 
         # Datetime
-        if base_type in _DATETIME_LB_TYPES:
+        if bt in DATETIME_TYPES:
             return _SDTYPE_DATETIME, []
 
         # JSON / Binary — use profile cardinality when available, default to text
         # to avoid RDT FrequencyEncoder overflow on high-cardinality columns.
-        if base_type in {"JSON", "VARIANT", "OBJECT", "ARRAY", "BINARY", "VARBINARY"}:
+        if bt in JSON_TYPES or bt in {"BINARY", "VARBINARY"}:
             if col_profile is not None:
                 low_ratio = col_profile.cardinality_ratio <= _CATEGORICAL_RATIO_THRESHOLD
                 low_absolute = col_profile.distinct_count <= _CATEGORICAL_MAX_DISTINCT
@@ -412,17 +379,15 @@ class SDVSynthesizer(BaseSynthesizer):
             if not child_name:
                 continue
 
+            # column_pairs may contain multiple join_keys (composite FK);
+            # collect ALL of them so every FK column is marked with sdtype 'id'.
             column_pairs = getattr(rel, "column_pairs", None) or []
             if column_pairs:
                 for cp in column_pairs:
                     if cp.get("role") == "join_key":
                         result.append((child_name, cp["target_column"]))
             else:
-                child_col = (
-                    _parse_handle_column(rel.target_handle or "")
-                    or getattr(rel, "target_column", None)
-                    or ""
-                )
+                _, child_col = _resolve_join_columns(rel)
                 if child_col:
                     result.append((child_name, child_col))
         return result
@@ -451,26 +416,7 @@ class SDVSynthesizer(BaseSynthesizer):
             if parent_name not in data or child_name not in data:
                 continue
 
-            # Resolve join columns
-            column_pairs = getattr(rel, "column_pairs", None) or []
-            if column_pairs:
-                join_keys = [cp for cp in column_pairs if cp.get("role") == "join_key"]
-                if not join_keys:
-                    continue
-                parent_col = join_keys[0]["source_column"]
-                child_col = join_keys[0]["target_column"]
-            else:
-                parent_col = (
-                    _parse_handle_column(rel.source_handle or "")
-                    or getattr(rel, "source_column", None)
-                    or ""
-                )
-                child_col = (
-                    _parse_handle_column(rel.target_handle or "")
-                    or getattr(rel, "target_column", None)
-                    or ""
-                )
-
+            parent_col, child_col = _resolve_join_columns(rel)
             if not parent_col or not child_col:
                 continue
 
@@ -876,6 +822,33 @@ def _resolve_json_field_sdtype(fi: "JsonFieldInfo", total_json_rows: int) -> str
         if low_ratio and low_absolute:
             return _SDTYPE_CATEGORICAL
     return _SDTYPE_TEXT
+
+def _resolve_join_columns(rel: Any) -> tuple[str, str]:
+    """Extract (parent_column, child_column) for the primary join key.
+
+    Handles both the structured ``column_pairs`` model (uses the first
+    join_key pair) and legacy ``source_handle`` / ``target_handle`` fields.
+    Returns ``("", "")`` when no join columns can be determined.
+    """
+    column_pairs = getattr(rel, "column_pairs", None) or []
+    if column_pairs:
+        join_keys = [cp for cp in column_pairs if cp.get("role") == "join_key"]
+        if join_keys:
+            return join_keys[0]["source_column"], join_keys[0]["target_column"]
+        return "", ""
+
+    parent_col = (
+        _parse_handle_column(rel.source_handle or "")
+        or getattr(rel, "source_column", None)
+        or ""
+    )
+    child_col = (
+        _parse_handle_column(rel.target_handle or "")
+        or getattr(rel, "target_column", None)
+        or ""
+    )
+    return parent_col, child_col
+
 
 def _parse_handle_column(handle: str) -> str:
     """

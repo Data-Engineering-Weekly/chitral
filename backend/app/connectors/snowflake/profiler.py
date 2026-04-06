@@ -15,8 +15,10 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.connectors.base import ConnectorError
+from app.connectors.base import BaseProfiler, ConnectorError
 from app.connectors.snowflake.json_flattener import JsonColumnSchema, discover_json_schema
+from app.connectors.types import is_datetime, is_json, is_numerical
+from app.connectors.types import JSON_TYPES as _JSON_TYPES
 
 
 # ---------------------------------------------------------------------------
@@ -72,33 +74,11 @@ logger = logging.getLogger(__name__)
 # Profiler
 # ---------------------------------------------------------------------------
 
-# SynthLayer types that are numerical
-_NUMERICAL_TYPES = {"INTEGER", "BIGINT", "FLOAT", "DECIMAL", "NUMBER", "INT", "DOUBLE", "REAL"}
-
-# SynthLayer types that are datetime
-_DATETIME_TYPES = {"DATE", "TIMESTAMP", "DATETIME", "TIMESTAMP_NTZ", "TIMESTAMP_TZ", "TIMESTAMP_LTZ"}
-
-# Maximum distinct count to still fetch top-N categories
 _CATEGORICAL_MAX_DISTINCT = 500
-
-# SynthLayer types that represent JSON / semi-structured data
-_JSON_TYPES = {"JSON", "VARIANT", "OBJECT", "ARRAY"}
-
-# Low-cardinality JSON blobs are kept as categorical — no flattening needed
 _JSON_CATEGORICAL_THRESHOLD = 50
 
 
-def _is_numerical(data_type: str) -> bool:
-    base = data_type.upper().split("(")[0].strip()
-    return base in _NUMERICAL_TYPES
-
-
-def _is_datetime(data_type: str) -> bool:
-    base = data_type.upper().split("(")[0].strip()
-    return base in _DATETIME_TYPES
-
-
-class SnowflakeProfiler:
+class SnowflakeProfiler(BaseProfiler):
     """
     Runs aggregate SQL queries against the full Snowflake table to produce
     ColumnProfile objects used to configure SDV metadata and constraints.
@@ -119,34 +99,7 @@ class SnowflakeProfiler:
     # ------------------------------------------------------------------
 
     def _get_connection(self) -> Any:
-        try:
-            import snowflake.connector
-        except ImportError as e:
-            raise ConnectorError(
-                "Snowflake connector is not installed. Run: uv sync --extra connectors",
-                str(e),
-            )
-
-        params: dict[str, Any] = {
-            "account": self._config.account,
-            "user": self._config.user,
-            "password": self._config.password,
-            "warehouse": self._config.warehouse,
-            "login_timeout": 10,
-            "network_timeout": 60,
-        }
-        if self._config.role:
-            params["role"] = self._config.role
-        if self._config.database:
-            params["database"] = self._config.database
-
-        try:
-            return snowflake.connector.connect(**params)
-        except Exception as exc:
-            raise ConnectorError(
-                "Could not connect to Snowflake for profiling.",
-                str(exc),
-            ) from exc
+        return self._config.connect(network_timeout=60)
 
     def _execute(self, conn: Any, sql: str, params: dict | None = None) -> list[tuple]:
         try:
@@ -253,7 +206,7 @@ class SnowflakeProfiler:
 
             # -- Batch 2: numeric stats (min/max/avg/stddev) --
             numeric_cols = [
-                name for name, lb_type in col_info if _is_numerical(lb_type)
+                name for name, lb_type in col_info if is_numerical(lb_type)
             ]
             if numeric_cols:
                 num_parts: list[str] = []
@@ -283,7 +236,7 @@ class SnowflakeProfiler:
 
             # -- Batch 3: datetime stats (min/max) --
             datetime_cols = [
-                name for name, lb_type in col_info if _is_datetime(lb_type)
+                name for name, lb_type in col_info if is_datetime(lb_type)
             ]
             if datetime_cols:
                 dt_parts: list[str] = []
@@ -309,8 +262,8 @@ class SnowflakeProfiler:
                 p = profiles[col_name]
                 effective_type = p.data_type
                 if (
-                    not _is_numerical(effective_type)
-                    and not _is_datetime(effective_type)
+                    not is_numerical(effective_type)
+                    and not is_datetime(effective_type)
                     and 0 < p.distinct_count <= _CATEGORICAL_MAX_DISTINCT
                 ):
                     safe = f'"{col_name}"'
@@ -372,44 +325,4 @@ class SnowflakeProfiler:
         finally:
             conn.close()
 
-    def profile_tables(
-        self,
-        database: str,
-        schema: str,
-        table_names: list[str],
-        column_types_map: dict[str, dict[str, str]] | None = None,
-    ) -> list[TableProfile]:
-        """
-        Profile listed tables concurrently (up to 4 at a time).
-
-        Args:
-            column_types_map: Optional dict of table_name -> {col_name -> SynthLayer type}.
-        """
-        column_types_map = column_types_map or {}
-        if len(table_names) <= 1:
-            return [
-                self.profile_table(
-                    database=database, schema=schema, table=table,
-                    column_types=column_types_map.get(table),
-                )
-                for table in table_names
-            ]
-
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-
-        max_workers = min(len(table_names), 4)
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            future_to_table = {
-                pool.submit(
-                    self.profile_table,
-                    database=database, schema=schema, table=table,
-                    column_types=column_types_map.get(table),
-                ): table
-                for table in table_names
-            }
-            results: dict[str, TableProfile] = {}
-            for future in as_completed(future_to_table):
-                table = future_to_table[future]
-                results[table] = future.result()
-
-        return [results[t] for t in table_names]
+    # profile_tables is inherited from BaseProfiler

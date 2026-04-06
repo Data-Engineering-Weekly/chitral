@@ -21,6 +21,42 @@ class SnowflakeConfig:
     role: str | None = None
     database: str | None = None
 
+    def connect(self, *, network_timeout: int = 30) -> Any:
+        """Open a snowflake-connector-python connection.
+
+        All Snowflake classes should use this instead of building
+        connection params independently.
+        """
+        try:
+            import snowflake.connector  # optional dependency
+        except ImportError as e:
+            raise ConnectorError(
+                "Snowflake connector is not installed. "
+                "Run: uv sync --extra connectors",
+                str(e),
+            )
+
+        params: dict[str, Any] = {
+            "account": self.account,
+            "user": self.user,
+            "password": self.password,
+            "warehouse": self.warehouse,
+            "login_timeout": 10,
+            "network_timeout": network_timeout,
+        }
+        if self.role:
+            params["role"] = self.role
+        if self.database:
+            params["database"] = self.database
+
+        try:
+            return snowflake.connector.connect(**params)
+        except Exception as exc:
+            raise ConnectorError(
+                "Could not connect to Snowflake.",
+                str(exc),
+            ) from exc
+
 
 class SnowflakeConnector(BaseConnector):
     """
@@ -38,36 +74,7 @@ class SnowflakeConnector(BaseConnector):
 
     def _get_connection(self) -> Any:
         """Open and return a snowflake-connector-python connection."""
-        try:
-            import snowflake.connector  # optional dependency
-        except ImportError as e:
-            raise ConnectorError(
-                "Snowflake connector is not installed. "
-                "Run: uv sync --extra connectors",
-                str(e),
-            )
-
-        params: dict[str, Any] = {
-            "account": self._config.account,
-            "user": self._config.user,
-            "password": self._config.password,
-            "warehouse": self._config.warehouse,
-            "login_timeout": 10,
-            "network_timeout": 30,
-        }
-        if self._config.role:
-            params["role"] = self._config.role
-        if self._config.database:
-            params["database"] = self._config.database
-
-        try:
-            return snowflake.connector.connect(**params)
-        except Exception as exc:
-            raise ConnectorError(
-                "Could not connect to Snowflake. "
-                "Please check your account identifier, credentials, and warehouse.",
-                str(exc),
-            ) from exc
+        return self._config.connect(network_timeout=30)
 
     def _execute(self, conn: Any, sql: str, params: dict | None = None) -> list[tuple]:
         """Execute a query and return all rows."""

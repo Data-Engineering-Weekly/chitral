@@ -2,6 +2,7 @@
 SynthLayer Semantic Layer API
 Main FastAPI application with modular router architecture
 """
+import logging
 import yaml
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException
@@ -177,12 +178,19 @@ async def get_spec_legacy(db: Session = Depends(get_db)):
     
     return {"nodes": nodes, "edges": edges}
 
-@app.post("/spec")
+_logger = logging.getLogger(__name__)
+
+
+@app.post("/spec", deprecated=True)
 async def save_spec_legacy(data: dict, db: Session = Depends(get_db)):
     """
-    Legacy POST endpoint for backward compatibility
-    Accepts full graph (nodes + edges) and converts to incremental saves
+    **Deprecated** — use the REST endpoints (``/api/datasets``,
+    ``/api/metrics``, ``/api/relationships``) instead.
+
+    Legacy POST endpoint for backward compatibility.
+    Accepts full graph (nodes + edges) and converts to incremental saves.
     """
+    _logger.warning("POST /spec is deprecated; migrate to the REST API endpoints.")
     try:
         nodes = data.get('nodes', [])
         edges = data.get('edges', [])
