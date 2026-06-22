@@ -291,3 +291,6 @@ docs/.doctrees/
 *.bak
 *.backup
 *.old
+
+# All data files
+data/
