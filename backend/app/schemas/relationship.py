@@ -10,7 +10,7 @@ class ColumnPairSchema(BaseModel):
     role: str = Field(
         default="join_key",
         pattern="^(join_key|constraint)$",
-        description='"join_key" → SDV foreign key; "constraint" → co-match enforced post-synthesis',
+        description='"join_key" → foreign key sampling; "constraint" → co-match from the sampled parent row',
     )
 
 
@@ -40,6 +40,28 @@ class RelationshipCreate(BaseModel):
     source_column: Optional[str] = None      # legacy: column on source table
     target_column: Optional[str] = None      # legacy: column on target table
 
+    # Profile engine: share fan-out hotness with sibling relationships
+    correlated_fanout: bool = Field(default=False, alias="correlatedFanout")
+
+    # Profile engine: PARENT column conditioning child distributions
+    conditioning_column: Optional[str] = Field(None, alias="conditioningColumn")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class RelationshipUpdate(BaseModel):
+    """Schema for PATCH /relationships/{id} (partial update)."""
+    relationship_type: Optional[str] = Field(
+        None,
+        alias="relationshipType",
+        pattern="^(one_to_one|one_to_many|many_to_many)?$",
+    )
+    column_pairs: Optional[list[ColumnPairSchema]] = Field(
+        None, alias="columnPairs",
+    )
+    correlated_fanout: Optional[bool] = Field(None, alias="correlatedFanout")
+    conditioning_column: Optional[str] = Field(None, alias="conditioningColumn")
+
     model_config = ConfigDict(populate_by_name=True)
 
 
@@ -57,6 +79,8 @@ class RelationshipResponse(BaseModel):
     connector_source: Optional[str]
     source_column: Optional[str]
     target_column: Optional[str]
+    correlated_fanout: bool = False
+    conditioning_column: Optional[str] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

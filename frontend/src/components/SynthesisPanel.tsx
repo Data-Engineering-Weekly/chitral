@@ -1,54 +1,64 @@
 import { useState, useEffect, useRef } from 'react';
-import { X, Beaker, Loader2, Download, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
+import { X, Beaker, Loader2, Download, CheckCircle2, AlertTriangle, XCircle, Dices, ChevronDown, ChevronRight, Search, Settings2 } from 'lucide-react';
+import { useSynthesis } from '../hooks/useSnowflakeIntrospect';
+import { useDataSources } from '../hooks/useDataSources';
+import { ReadinessSummary } from './synthesis/ReadinessSummary';
 import {
-    useSynthesis,
-    type ConnectorCredentials,
-    type SQLiteCredentials,
-    type SnowflakeCredentials,
-    type TableSynthesisConfig,
+    API_BASE,
+    ENGINE_STEPS,
+    SINK_WRITE_STEP,
+    isJsonField,
+    type RelationshipResponse,
+    type SynthesisConfig,
     type SynthesisJob,
-} from '../hooks/useSnowflakeIntrospect';
+    type TableSynthesisConfig,
+} from '../types/api';
 
-const API_BASE = 'http://localhost:8000/api';
+const MAX_TABLES = 3;
 
 interface DatasetInfo {
     id: string;
     name: string;
     field_count: number;
+    json_fields: string[];
+    synthesis_config: SynthesisConfig | null;
 }
 
 interface SynthesisPanelProps {
     isOpen: boolean;
     onClose: () => void;
+    onOpenConnectSource?: () => void;
 }
 
-type ConnectorType = 'snowflake' | 'sqlite';
 type PanelStep = 'configure' | 'running' | 'done';
 
-export function SynthesisPanel({ isOpen, onClose }: SynthesisPanelProps) {
+export function SynthesisPanel({ isOpen, onClose, onOpenConnectSource }: SynthesisPanelProps) {
     const [step, setStep] = useState<PanelStep>('configure');
-    const [connectorType, setConnectorType] = useState<ConnectorType>('sqlite');
 
-    // SQLite config
-    const [dbPath, setDbPath] = useState('');
+    // Data source (saved connection — credentials live server-side)
+    const dataSources = useDataSources(isOpen);
+    const [selectedSourceId, setSelectedSourceId] = useState('');
+    // Optional sink: write generated tables into this saved connection
+    const [selectedSinkId, setSelectedSinkId] = useState('');
+    // Tables that actually exist in the picked source (null = unknown)
+    const [sourceTables, setSourceTables] = useState<Set<string> | null>(null);
 
-    // Snowflake config
-    const [sfAccount, setSfAccount] = useState('');
-    const [sfUser, setSfUser] = useState('');
-    const [sfPassword, setSfPassword] = useState('');
-    const [sfWarehouse, setSfWarehouse] = useState('');
-    const [sfRole, setSfRole] = useState('');
+    // Table selection (1–3 tables, deliberate picks)
+    const [tableSearch, setTableSearch] = useState('');
+    const [selectedDatasetIds, setSelectedDatasetIds] = useState<Set<string>>(new Set());
+    const [outputRows, setOutputRows] = useState<Map<string, string>>(new Map());
+    const [llmCols, setLlmCols] = useState<Map<string, Set<string>>>(new Map());
+    const [expandedLlm, setExpandedLlm] = useState<Set<string>>(new Set());
 
-    // Shared config
-    const [database, setDatabase] = useState('main');
-    const [schemaName, setSchemaName] = useState('main');
-    const [sampleRows, setSampleRows] = useState(5000);
+    // Advanced knobs (collapsed by default)
+    const [advancedOpen, setAdvancedOpen] = useState(false);
     const [scale, setScale] = useState(1.0);
+    const [seed, setSeed] = useState('');                 // '' = random server-side
     const [preserveRelationships, setPreserveRelationships] = useState(true);
 
-    // Datasets from backend
+    // Canvas data
     const [datasets, setDatasets] = useState<DatasetInfo[]>([]);
-    const [selectedDatasetIds, setSelectedDatasetIds] = useState<Set<string>>(new Set());
+    const [relationships, setRelationships] = useState<RelationshipResponse[]>([]);
     const [datasetsLoading, setDatasetsLoading] = useState(false);
 
     const { startGeneration, pollStatus, downloadUrl, job, isLoading, error, setJob } = useSynthesis();
@@ -56,25 +66,59 @@ export function SynthesisPanel({ isOpen, onClose }: SynthesisPanelProps) {
 
     useEffect(() => {
         if (isOpen) {
-            loadDatasets();
+            loadCanvasData();
         }
         return () => { if (pollRef.current) clearInterval(pollRef.current); };
     }, [isOpen]);
 
-    const loadDatasets = async () => {
+    // Introspect the picked source so table mismatches surface BEFORE the job
+    useEffect(() => {
+        if (!selectedSourceId) {
+            setSourceTables(null);
+            return;
+        }
+        let cancelled = false;
+        dataSources.introspectSource(selectedSourceId)
+            .then(tables => {
+                if (!cancelled) setSourceTables(new Set(tables.map(t => t.name)));
+            })
+            .catch(() => {
+                if (!cancelled) setSourceTables(null);
+            });
+        return () => { cancelled = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedSourceId]);
+
+    const loadCanvasData = async () => {
         setDatasetsLoading(true);
         try {
-            const res = await fetch(`${API_BASE}/datasets?limit=500`);
-            if (!res.ok) return;
-            const data = await res.json();
-            const items: DatasetInfo[] = (data.items ?? []).map((ds: { id: string; name: string; fields?: unknown[] }) => ({
-                id: ds.id,
-                name: ds.name,
-                field_count: ds.fields?.length ?? 0,
-            }));
-            setDatasets(items);
-            if (items.length > 0) {
-                setSelectedDatasetIds(new Set(items.map((d: DatasetInfo) => d.id)));
+            const [dsRes, relRes] = await Promise.all([
+                fetch(`${API_BASE}/datasets?limit=500`),
+                fetch(`${API_BASE}/relationships`),
+            ]);
+            if (dsRes.ok) {
+                const data = await dsRes.json();
+                const items: DatasetInfo[] = (data.items ?? []).map(
+                    (ds: {
+                        id: string; name: string;
+                        // the API serializes field keys with camelCase aliases
+                        fields?: { name: string; data_type?: string; dataType?: string }[];
+                        synthesis_config?: SynthesisConfig | null;
+                        synthesisConfig?: SynthesisConfig | null;
+                    }) => ({
+                        id: ds.id,
+                        name: ds.name,
+                        field_count: ds.fields?.length ?? 0,
+                        json_fields: (ds.fields ?? [])
+                            .filter(f => isJsonField(f.data_type ?? f.dataType ?? ''))
+                            .map(f => f.name),
+                        synthesis_config: ds.synthesis_config ?? ds.synthesisConfig ?? null,
+                    }),
+                );
+                setDatasets(items);
+            }
+            if (relRes.ok) {
+                setRelationships(await relRes.json());
             }
         } catch {
             // ignore
@@ -86,36 +130,72 @@ export function SynthesisPanel({ isOpen, onClose }: SynthesisPanelProps) {
     const toggleDataset = (id: string) => {
         setSelectedDatasetIds(prev => {
             const next = new Set(prev);
+            if (next.has(id)) {
+                next.delete(id);
+            } else if (next.size < MAX_TABLES) {
+                next.add(id);
+            }
+            return next;
+        });
+    };
+
+    const setDatasetOutputRows = (id: string, value: string) => {
+        setOutputRows(prev => {
+            const next = new Map(prev);
+            if (value.trim() === '') next.delete(id); else next.set(id, value);
+            return next;
+        });
+    };
+
+    const toggleLlmColumn = (datasetId: string, column: string) => {
+        setLlmCols(prev => {
+            const next = new Map(prev);
+            const cols = new Set(next.get(datasetId) ?? []);
+            if (cols.has(column)) cols.delete(column); else cols.add(column);
+            if (cols.size === 0) next.delete(datasetId); else next.set(datasetId, cols);
+            return next;
+        });
+    };
+
+    const toggleLlmExpanded = (id: string) => {
+        setExpandedLlm(prev => {
+            const next = new Set(prev);
             if (next.has(id)) next.delete(id); else next.add(id);
             return next;
         });
     };
 
-    const buildCredentials = (): ConnectorCredentials => {
-        if (connectorType === 'sqlite') {
-            return { connector_type: 'sqlite', db_path: dbPath, database, schema_name: schemaName } as SQLiteCredentials;
-        }
-        return { connector_type: 'snowflake', account: sfAccount, user: sfUser, password: sfPassword, warehouse: sfWarehouse, role: sfRole, database } as SnowflakeCredentials;
+    const randomizeSeed = () => {
+        setSeed(String(Math.floor(Math.random() * 2 ** 31)));
     };
 
     const handleGenerate = async () => {
         const selected = datasets.filter(d => selectedDatasetIds.has(d.id));
-        if (selected.length === 0) return;
+        if (selected.length === 0 || selected.length > MAX_TABLES || !selectedSourceId) return;
 
-        const tables: TableSynthesisConfig[] = selected.map(d => ({
-            dataset_id: d.id,
-            table_name: d.name,
-            sample_rows: sampleRows,
-        }));
+        const tables: TableSynthesisConfig[] = selected.map(d => {
+            const cfg: TableSynthesisConfig = {
+                dataset_id: d.id,
+                table_name: d.name,
+            };
+            const rows = parseInt(outputRows.get(d.id) ?? '', 10);
+            if (!Number.isNaN(rows) && rows > 0) cfg.output_rows = rows;
+            const cols = llmCols.get(d.id);
+            if (cols && cols.size > 0) cfg.llm_json_columns = [...cols];
+            return cfg;
+        });
+
+        const parsedSeed = parseInt(seed, 10);
 
         setStep('running');
         const jobId = await startGeneration({
-            credentials: buildCredentials(),
-            database,
-            schema_name: schemaName,
+            datasource_id: selectedSourceId,
+            ...(selectedSinkId ? { sink_id: selectedSinkId } : {}),
             tables,
             preserve_relationships: preserveRelationships,
             scale,
+            engine: 'profile',
+            seed: !Number.isNaN(parsedSeed) ? parsedSeed : null,
         });
 
         if (!jobId) {
@@ -141,11 +221,24 @@ export function SynthesisPanel({ isOpen, onClose }: SynthesisPanelProps) {
         onClose();
     };
 
-    const credentialsValid = connectorType === 'sqlite'
-        ? dbPath.trim().length > 0
-        : sfAccount.trim().length > 0 && sfUser.trim().length > 0 && sfPassword.trim().length > 0 && sfWarehouse.trim().length > 0;
-
     if (!isOpen) return null;
+
+    const sourceConnections = dataSources.sources.filter(s => s.role !== 'sink');
+    const sinkConnections = dataSources.sources.filter(s => s.role === 'sink');
+    const selectedDatasets = datasets.filter(d => selectedDatasetIds.has(d.id));
+    const filteredDatasets = datasets.filter(
+        d => d.name.toLowerCase().includes(tableSearch.trim().toLowerCase()),
+    );
+    const atCap = selectedDatasetIds.size >= MAX_TABLES;
+    // selected canvas tables that don't exist in the picked source
+    const missingFromSource = sourceTables === null
+        ? []
+        : selectedDatasets.filter(d => !sourceTables.has(d.name)).map(d => d.name);
+    const canGenerate = !!selectedSourceId
+        && selectedDatasetIds.size >= 1
+        && selectedDatasetIds.size <= MAX_TABLES
+        && missingFromSource.length === 0;
+    const datasetNamesById = new Map(datasets.map(d => [d.id, d.name]));
 
     return (
         <>
@@ -165,156 +258,267 @@ export function SynthesisPanel({ isOpen, onClose }: SynthesisPanelProps) {
                 <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
                     {step === 'configure' && (
                         <>
-                            {/* Connector type */}
+                            {/* 1 — Data source */}
                             <div>
-                                <label className="block text-xs font-medium text-zinc-400 mb-2">Data Source</label>
-                                <div className="flex gap-2">
-                                    <button
-                                        onClick={() => setConnectorType('sqlite')}
-                                        className={`flex-1 py-2 rounded-lg text-sm font-medium transition-colors ${connectorType === 'sqlite' ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-zinc-800/50 text-zinc-400 border border-zinc-700/50 hover:text-zinc-300'}`}
-                                    >
-                                        SQLite
-                                    </button>
-                                    <button
-                                        onClick={() => setConnectorType('snowflake')}
-                                        className={`flex-1 py-2 rounded-lg text-sm font-medium transition-colors ${connectorType === 'snowflake' ? 'bg-[#29B5E8]/15 text-[#29B5E8] border border-[#29B5E8]/30' : 'bg-zinc-800/50 text-zinc-400 border border-zinc-700/50 hover:text-zinc-300'}`}
-                                    >
-                                        Snowflake
-                                    </button>
-                                </div>
-                            </div>
-
-                            {/* SQLite credentials */}
-                            {connectorType === 'sqlite' && (
-                                <div>
-                                    <label className="block text-xs font-medium text-zinc-400 mb-1">Database File Path</label>
-                                    <input
-                                        type="text"
-                                        value={dbPath}
-                                        onChange={e => setDbPath(e.target.value)}
-                                        placeholder="/path/to/database.db"
-                                        className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500 transition-colors font-mono"
-                                    />
-                                </div>
-                            )}
-
-                            {/* Snowflake credentials */}
-                            {connectorType === 'snowflake' && (
-                                <div className="space-y-3">
-                                    {[
-                                        { label: 'Account', value: sfAccount, setter: setSfAccount, placeholder: 'myorg-myaccount' },
-                                        { label: 'User', value: sfUser, setter: setSfUser, placeholder: 'data_engineer' },
-                                        { label: 'Password', value: sfPassword, setter: setSfPassword, placeholder: '........', type: 'password' },
-                                        { label: 'Warehouse', value: sfWarehouse, setter: setSfWarehouse, placeholder: 'COMPUTE_WH' },
-                                    ].map(({ label, value, setter, placeholder, type }) => (
-                                        <div key={label}>
-                                            <label className="block text-xs font-medium text-zinc-400 mb-1">{label}</label>
-                                            <input
-                                                type={type ?? 'text'}
-                                                value={value}
-                                                onChange={e => setter(e.target.value)}
-                                                placeholder={placeholder}
-                                                className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-blue-500 transition-colors"
-                                            />
-                                        </div>
-                                    ))}
-                                    <div>
-                                        <label className="block text-xs font-medium text-zinc-400 mb-1">Role <span className="text-zinc-600">(optional)</span></label>
-                                        <input type="text" value={sfRole} onChange={e => setSfRole(e.target.value)} placeholder="SYSADMIN" className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-blue-500 transition-colors" />
+                                <label className="block text-xs font-medium text-zinc-400 mb-2">
+                                    1 · Data source
+                                </label>
+                                {sourceConnections.length === 0 ? (
+                                    <div className="p-3 rounded-lg border border-dashed border-zinc-700 text-center space-y-2">
+                                        <p className="text-xs text-zinc-500">
+                                            No saved data sources yet. Connect once and save it — then
+                                            generating data is just picking tables.
+                                        </p>
+                                        {onOpenConnectSource && (
+                                            <button
+                                                onClick={onOpenConnectSource}
+                                                data-testid="open-connect-source"
+                                                className="text-xs text-purple-300 hover:text-purple-200 px-3 py-1.5 rounded-lg bg-purple-500/10 border border-purple-500/20 transition-colors"
+                                            >
+                                                Open Connect Source
+                                            </button>
+                                        )}
                                     </div>
-                                </div>
-                            )}
-
-                            {/* Database / Schema */}
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block text-xs font-medium text-zinc-400 mb-1">Database</label>
-                                    <input type="text" value={database} onChange={e => setDatabase(e.target.value)} className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white focus:outline-none focus:border-purple-500 transition-colors" />
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-medium text-zinc-400 mb-1">Schema</label>
-                                    <input type="text" value={schemaName} onChange={e => setSchemaName(e.target.value)} className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white focus:outline-none focus:border-purple-500 transition-colors" />
-                                </div>
+                                ) : (
+                                    <select
+                                        data-testid="datasource-select"
+                                        value={selectedSourceId}
+                                        onChange={e => setSelectedSourceId(e.target.value)}
+                                        className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white focus:outline-none focus:border-purple-500 transition-colors"
+                                    >
+                                        <option value="">Select a data source…</option>
+                                        {sourceConnections.map(s => (
+                                            <option key={s.id} value={s.id}>
+                                                {s.name} ({s.connector_type})
+                                            </option>
+                                        ))}
+                                    </select>
+                                )}
                             </div>
 
-                            {/* Dataset selection */}
+                            {/* 2 — Tables (1–3) */}
                             <div>
                                 <div className="flex items-center justify-between mb-2">
-                                    <label className="text-xs font-medium text-zinc-400">Datasets to Synthesize</label>
-                                    {datasets.length > 0 && (
-                                        <button
-                                            onClick={() => {
-                                                if (selectedDatasetIds.size === datasets.length) setSelectedDatasetIds(new Set());
-                                                else setSelectedDatasetIds(new Set(datasets.map(d => d.id)));
-                                            }}
-                                            className="text-xs text-purple-400 hover:text-purple-300 transition-colors"
-                                        >
-                                            {selectedDatasetIds.size === datasets.length ? 'Deselect All' : 'Select All'}
-                                        </button>
-                                    )}
+                                    <label className="text-xs font-medium text-zinc-400">
+                                        2 · Tables
+                                    </label>
+                                    <span
+                                        data-testid="table-counter"
+                                        className={`text-xs tabular-nums ${atCap ? 'text-purple-300' : 'text-zinc-500'}`}
+                                    >
+                                        {selectedDatasetIds.size}/{MAX_TABLES} selected
+                                    </span>
+                                </div>
+                                <div className="relative mb-2">
+                                    <Search size={12} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-600" />
+                                    <input
+                                        type="text"
+                                        data-testid="table-search"
+                                        value={tableSearch}
+                                        onChange={e => setTableSearch(e.target.value)}
+                                        placeholder="Search tables…"
+                                        className="w-full pl-8 pr-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-purple-500 transition-colors"
+                                    />
                                 </div>
                                 {datasetsLoading ? (
                                     <div className="flex items-center gap-2 py-4 text-zinc-500 text-sm justify-center">
-                                        <Loader2 size={14} className="animate-spin" /> Loading datasets...
+                                        <Loader2 size={14} className="animate-spin" /> Loading tables...
                                     </div>
                                 ) : datasets.length === 0 ? (
                                     <div className="text-center py-4 text-zinc-500 text-sm">
-                                        No datasets imported yet. Use Connect Source to import tables first.
+                                        No tables on the canvas yet. Use Connect Source to import tables first.
+                                    </div>
+                                ) : filteredDatasets.length === 0 ? (
+                                    <div className="text-center py-4 text-zinc-500 text-sm">
+                                        No tables match &ldquo;{tableSearch}&rdquo;.
                                     </div>
                                 ) : (
-                                    <div className="rounded-lg border border-zinc-800 divide-y divide-zinc-800 max-h-48 overflow-y-auto">
-                                        {datasets.map(ds => (
-                                            <label key={ds.id} className="flex items-center gap-3 px-3 py-2 hover:bg-zinc-800 cursor-pointer group transition-colors">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={selectedDatasetIds.has(ds.id)}
-                                                    onChange={() => toggleDataset(ds.id)}
-                                                    className="w-3.5 h-3.5 rounded border-zinc-600 bg-zinc-800 accent-purple-500"
-                                                />
-                                                <span className="flex-1 text-sm text-zinc-300 group-hover:text-white font-mono transition-colors">{ds.name}</span>
-                                                <span className="text-xs text-zinc-500">{ds.field_count} fields</span>
-                                            </label>
-                                        ))}
+                                    <div className="rounded-lg border border-zinc-800 divide-y divide-zinc-800 max-h-56 overflow-y-auto">
+                                        {filteredDatasets.map(ds => {
+                                            const isSelected = selectedDatasetIds.has(ds.id);
+                                            const isDisabled = !isSelected && atCap;
+                                            const llmSelected = llmCols.get(ds.id)?.size ?? 0;
+                                            return (
+                                                <div key={ds.id}>
+                                                    <div className={`flex items-center gap-3 px-3 py-2 group transition-colors ${isDisabled ? 'opacity-40' : 'hover:bg-zinc-800'}`}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={isSelected}
+                                                            disabled={isDisabled}
+                                                            title={isDisabled ? `Maximum ${MAX_TABLES} tables per job` : undefined}
+                                                            onChange={() => toggleDataset(ds.id)}
+                                                            className="w-3.5 h-3.5 rounded border-zinc-600 bg-zinc-800 accent-purple-500 cursor-pointer disabled:cursor-not-allowed"
+                                                        />
+                                                        <span className="flex-1 text-sm text-zinc-300 group-hover:text-white font-mono transition-colors truncate">{ds.name}</span>
+                                                        {isSelected && (
+                                                            <input
+                                                                type="number"
+                                                                min={1}
+                                                                value={outputRows.get(ds.id) ?? ''}
+                                                                onChange={e => setDatasetOutputRows(ds.id, e.target.value)}
+                                                                placeholder="auto rows"
+                                                                title="Rows to generate (empty = profiled rows × scale)"
+                                                                className="w-24 px-2 py-1 bg-zinc-800 border border-zinc-700 rounded text-xs text-white placeholder:text-zinc-600 focus:outline-none focus:border-purple-500 tabular-nums"
+                                                            />
+                                                        )}
+                                                        {isSelected && ds.json_fields.length > 0 && (
+                                                            <button
+                                                                onClick={() => toggleLlmExpanded(ds.id)}
+                                                                className={`flex items-center gap-0.5 text-[11px] px-1.5 py-0.5 rounded transition-colors ${llmSelected > 0 ? 'text-purple-300 bg-purple-500/15' : 'text-zinc-500 hover:text-zinc-300'}`}
+                                                                title="Configure LLM generation for JSON columns"
+                                                            >
+                                                                {expandedLlm.has(ds.id) ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                                                                LLM{llmSelected > 0 ? ` (${llmSelected})` : ''}
+                                                            </button>
+                                                        )}
+                                                        <span className="text-xs text-zinc-500 shrink-0">{ds.field_count} fields</span>
+                                                    </div>
+                                                    {isSelected && expandedLlm.has(ds.id) && ds.json_fields.length > 0 && (
+                                                        <div className="px-3 pb-2 pl-9 space-y-1 bg-zinc-900/50">
+                                                            <p className="text-[10px] text-zinc-500 pt-1">
+                                                                JSON columns generated via LLM templates (semantic coherence, one API call per column):
+                                                            </p>
+                                                            {ds.json_fields.map(col => (
+                                                                <label key={col} className="flex items-center gap-2 cursor-pointer">
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={llmCols.get(ds.id)?.has(col) ?? false}
+                                                                        onChange={() => toggleLlmColumn(ds.id, col)}
+                                                                        className="w-3 h-3 rounded border-zinc-600 bg-zinc-800 accent-purple-500"
+                                                                    />
+                                                                    <span className="text-xs text-zinc-400 font-mono">{col}</span>
+                                                                </label>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
                                     </div>
                                 )}
                             </div>
 
-                            {/* Generation parameters */}
-                            <div className="space-y-3 pt-2 border-t border-zinc-800">
-                                <p className="text-xs font-medium text-zinc-400">Generation Parameters</p>
-                                <div className="grid grid-cols-2 gap-3">
-                                    <div>
-                                        <label className="block text-xs text-zinc-500 mb-1">Sample Rows</label>
-                                        <input
-                                            type="number"
-                                            value={sampleRows}
-                                            onChange={e => setSampleRows(Math.max(1, parseInt(e.target.value) || 1))}
-                                            min={1}
-                                            className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white focus:outline-none focus:border-purple-500 transition-colors tabular-nums"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="block text-xs text-zinc-500 mb-1">Scale Factor</label>
-                                        <input
-                                            type="number"
-                                            value={scale}
-                                            onChange={e => setScale(Math.max(0.1, Math.min(10, parseFloat(e.target.value) || 1)))}
-                                            step={0.1}
-                                            min={0.1}
-                                            max={10}
-                                            className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white focus:outline-none focus:border-purple-500 transition-colors tabular-nums"
-                                        />
-                                    </div>
+                            {/* Source / canvas mismatch — the job WILL fail at profiling */}
+                            {missingFromSource.length > 0 && (
+                                <div
+                                    data-testid="source-mismatch-warning"
+                                    className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-xs text-red-300 space-y-1"
+                                >
+                                    <p className="font-medium">
+                                        Not found in this data source: {missingFromSource.map(n => (
+                                            <span key={n} className="font-mono">{n} </span>
+                                        ))}
+                                    </p>
+                                    <p className="text-red-300/70">
+                                        The selected source doesn&rsquo;t contain these tables — pick the
+                                        database the canvas was imported from, or save a new data source
+                                        in Connect Source.
+                                    </p>
                                 </div>
-                                <label className="flex items-center gap-2 cursor-pointer">
-                                    <input
-                                        type="checkbox"
-                                        checked={preserveRelationships}
-                                        onChange={e => setPreserveRelationships(e.target.checked)}
-                                        className="w-3.5 h-3.5 rounded border-zinc-600 bg-zinc-800 accent-purple-500"
-                                    />
-                                    <span className="text-sm text-zinc-300">Preserve relationships between tables</span>
+                            )}
+
+                            {/* 3 — Readiness summary */}
+                            {selectedDatasets.length > 0 && (
+                                <ReadinessSummary
+                                    selected={selectedDatasets}
+                                    relationships={relationships}
+                                    datasetNamesById={datasetNamesById}
+                                />
+                            )}
+
+                            {/* 4 — Output */}
+                            <div>
+                                <label className="block text-xs font-medium text-zinc-400 mb-2">
+                                    3 · Output
                                 </label>
+                                <select
+                                    data-testid="sink-select"
+                                    value={selectedSinkId}
+                                    onChange={e => setSelectedSinkId(e.target.value)}
+                                    className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white focus:outline-none focus:border-purple-500 transition-colors"
+                                >
+                                    <option value="">Download only (CSV / Parquet)</option>
+                                    {sinkConnections.map(s => (
+                                        <option key={s.id} value={s.id}>
+                                            Download + write to {s.name} ({s.connector_type})
+                                        </option>
+                                    ))}
+                                </select>
+                                {selectedSinkId ? (
+                                    <p className="text-[11px] text-amber-300/80 mt-1.5">
+                                        Tables with the same names in the sink will be replaced.
+                                    </p>
+                                ) : sinkConnections.length === 0 ? (
+                                    <p className="text-[11px] text-zinc-600 mt-1.5">
+                                        To write into a database, save a connection with the
+                                        Sink role in Connect Source.
+                                    </p>
+                                ) : null}
+                            </div>
+
+                            {/* Advanced */}
+                            <div className="rounded-lg border border-zinc-800">
+                                <button
+                                    data-testid="advanced-toggle"
+                                    onClick={() => setAdvancedOpen(o => !o)}
+                                    className="w-full flex items-center justify-between px-3 py-2.5 text-xs font-medium text-zinc-400 hover:text-zinc-200 transition-colors"
+                                >
+                                    <span className="flex items-center gap-1.5">
+                                        <Settings2 size={12} /> Advanced
+                                    </span>
+                                    {advancedOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                                </button>
+                                {advancedOpen && (
+                                    <div className="px-3 pb-3 space-y-3 border-t border-zinc-800 pt-3">
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <div>
+                                                <label className="block text-xs text-zinc-500 mb-1">Scale Factor</label>
+                                                <input
+                                                    type="number"
+                                                    value={scale}
+                                                    onChange={e => setScale(Math.max(0.1, Math.min(10, parseFloat(e.target.value) || 1)))}
+                                                    step={0.1}
+                                                    min={0.1}
+                                                    max={10}
+                                                    className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white focus:outline-none focus:border-purple-500 transition-colors tabular-nums"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-xs text-zinc-500 mb-1">Seed <span className="text-zinc-600">(optional)</span></label>
+                                                <div className="flex gap-1.5">
+                                                    <input
+                                                        type="number"
+                                                        data-testid="seed-input"
+                                                        value={seed}
+                                                        onChange={e => setSeed(e.target.value)}
+                                                        placeholder="random"
+                                                        className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-purple-500 transition-colors tabular-nums"
+                                                    />
+                                                    <button
+                                                        onClick={randomizeSeed}
+                                                        data-testid="seed-randomize"
+                                                        title="Randomize seed"
+                                                        className="px-2.5 rounded-lg bg-zinc-800 border border-zinc-700 text-zinc-400 hover:text-purple-300 transition-colors"
+                                                    >
+                                                        <Dices size={14} />
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <p className="text-[11px] text-zinc-500">
+                                            Same seed reproduces identical output. Scale multiplies each table's profiled row count; per-table row overrides take precedence.
+                                        </p>
+                                        <label className="flex items-center gap-2 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={preserveRelationships}
+                                                onChange={e => setPreserveRelationships(e.target.checked)}
+                                                className="w-3.5 h-3.5 rounded border-zinc-600 bg-zinc-800 accent-purple-500"
+                                            />
+                                            <span className="text-sm text-zinc-300">Preserve relationships between tables</span>
+                                        </label>
+                                    </div>
+                                )}
                             </div>
 
                             {error && (
@@ -336,11 +540,12 @@ export function SynthesisPanel({ isOpen, onClose }: SynthesisPanelProps) {
                     <div className="px-5 py-4 border-t border-zinc-800">
                         <button
                             onClick={handleGenerate}
-                            disabled={isLoading || selectedDatasetIds.size === 0 || !credentialsValid}
+                            data-testid="generate-button"
+                            disabled={isLoading || !canGenerate}
                             className="w-full py-2.5 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2"
                         >
                             {isLoading ? <Loader2 size={14} className="animate-spin" /> : <Beaker size={14} />}
-                            Generate Synthetic Data
+                            Generate Data
                         </button>
                     </div>
                 )}
@@ -361,6 +566,8 @@ export function SynthesisPanel({ isOpen, onClose }: SynthesisPanelProps) {
 }
 
 function JobProgress({ job, downloadUrl }: { job: SynthesisJob; downloadUrl: string }) {
+    const [format, setFormat] = useState<'csv' | 'parquet'>('csv');
+
     const statusIcon = () => {
         switch (job.status) {
             case 'pending': return <Loader2 size={18} className="animate-spin text-zinc-400" />;
@@ -379,6 +586,11 @@ function JobProgress({ job, downloadUrl }: { job: SynthesisJob; downloadUrl: str
         }
     };
 
+    const steps = job.sink_name
+        ? [...ENGINE_STEPS.profile, SINK_WRITE_STEP]
+        : ENGINE_STEPS.profile;
+    const activeIdx = steps.findIndex(s => s.key === job.progress_step);
+
     return (
         <div className="space-y-4">
             {/* Status header */}
@@ -390,23 +602,32 @@ function JobProgress({ job, downloadUrl }: { job: SynthesisJob; downloadUrl: str
                         <p className="text-xs text-zinc-400 mt-0.5">{job.progress_message}</p>
                     )}
                 </div>
+                <div className="text-right">
+                    {job.engine && (
+                        <p className="text-[10px] uppercase tracking-wide text-zinc-500">{job.engine} engine</p>
+                    )}
+                    {job.seed !== null && job.seed !== undefined && (
+                        <button
+                            onClick={() => navigator.clipboard?.writeText(String(job.seed))}
+                            title="Copy seed — rerun with it to reproduce this output"
+                            className="text-[11px] text-zinc-400 hover:text-purple-300 tabular-nums transition-colors"
+                        >
+                            seed {job.seed}
+                        </button>
+                    )}
+                </div>
             </div>
 
-            {/* Progress steps */}
+            {/* Progress steps (driven by structured progress_step) */}
             {(job.status === 'running' || job.status === 'pending') && (
                 <div className="space-y-2">
-                    {['Profiling tables', 'Sampling rows', 'Training synthesizer', 'Generating data', 'Serializing'].map((label) => {
-                        const msg = job.progress_message.toLowerCase();
-                        const isActive = msg.includes(label.toLowerCase().split(' ')[0]);
-                        const isPast = ['profiling', 'sampling', 'training', 'generating', 'serializing']
-                            .indexOf(label.toLowerCase().split(' ')[0]) <
-                            ['profiling', 'sampling', 'training', 'generating', 'serializing']
-                                .findIndex(s => msg.includes(s));
-
+                    {steps.map((s, i) => {
+                        const isActive = i === activeIdx;
+                        const isPast = activeIdx >= 0 && i < activeIdx;
                         return (
-                            <div key={label} className={`flex items-center gap-2 text-sm ${isActive ? 'text-purple-400' : isPast ? 'text-zinc-500' : 'text-zinc-600'}`}>
-                                {isActive ? <Loader2 size={12} className="animate-spin" /> : <div className={`w-3 h-3 rounded-full border ${isPast ? 'border-zinc-600 bg-zinc-700' : 'border-zinc-700'}`} />}
-                                <span>{label}</span>
+                            <div key={s.key} className={`flex items-center gap-2 text-sm ${isActive ? 'text-purple-400' : isPast ? 'text-zinc-500' : 'text-zinc-600'}`}>
+                                {isActive ? <Loader2 size={12} className="animate-spin" /> : isPast ? <CheckCircle2 size={12} className="text-zinc-500" /> : <div className="w-3 h-3 rounded-full border border-zinc-700" />}
+                                <span>{s.label}</span>
                             </div>
                         );
                     })}
@@ -423,14 +644,29 @@ function JobProgress({ job, downloadUrl }: { job: SynthesisJob; downloadUrl: str
 
             {/* Download */}
             {job.status === 'done' && downloadUrl && (
-                <a
-                    href={downloadUrl}
-                    download
-                    className="flex items-center justify-center gap-2 w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors"
-                >
-                    <Download size={14} />
-                    Download Synthetic Data (ZIP)
-                </a>
+                <div className="space-y-2">
+                    {(
+                        <div className="flex gap-1 p-1 rounded-lg bg-zinc-900 border border-zinc-800">
+                            {(['csv', 'parquet'] as const).map(fmt => (
+                                <button
+                                    key={fmt}
+                                    onClick={() => setFormat(fmt)}
+                                    className={`flex-1 py-1.5 rounded-md text-xs font-medium uppercase tracking-wide transition-colors ${format === fmt ? 'bg-emerald-600/30 text-emerald-300' : 'text-zinc-500 hover:text-zinc-300'}`}
+                                >
+                                    {fmt}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+                    <a
+                        href={`${downloadUrl}?format=${format}`}
+                        download
+                        className="flex items-center justify-center gap-2 w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors"
+                    >
+                        <Download size={14} />
+                        Download Synthetic Data ({format.toUpperCase()})
+                    </a>
+                </div>
             )}
 
             {/* Error */}

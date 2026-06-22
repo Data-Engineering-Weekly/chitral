@@ -157,9 +157,7 @@ Add tests under `backend/tests/synthetic/`:
 - `test_sqlite_profiler.py` -- create an in-memory SQLite DB, insert rows,
   verify `ColumnProfile` output
 - `test_sqlite_sampler.py` -- verify `TableSample` DataFrame shapes and JSON
-  flattening
-- Update `conftest.py` if needed (no SDV stub changes required -- SQLite
-  connector doesn't touch SDV)
+  sample extraction
 
 ---
 

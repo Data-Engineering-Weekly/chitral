@@ -1,25 +1,23 @@
 import { useState } from 'react';
+import {
+    API_BASE,
+    type ConnectorCredentials,
+    type SnowflakeCredentials,
+    type SQLiteCredentials,
+    type SynthesisJob,
+    type SynthesisRequest,
+    type TableSynthesisConfig,
+} from '../types/api';
 
-const API_BASE = 'http://localhost:8000/api';
-
-export interface SnowflakeCredentials {
-    connector_type: 'snowflake';
-    account: string;
-    user: string;
-    password: string;
-    warehouse: string;
-    role?: string;
-    database?: string;
-}
-
-export interface SQLiteCredentials {
-    connector_type: 'sqlite';
-    db_path: string;
-    database?: string;
-    schema_name?: string;
-}
-
-export type ConnectorCredentials = SnowflakeCredentials | SQLiteCredentials;
+// Re-export for existing imports (types now live in src/types/api.ts)
+export type {
+    ConnectorCredentials,
+    SnowflakeCredentials,
+    SQLiteCredentials,
+    SynthesisJob,
+    SynthesisRequest,
+    TableSynthesisConfig,
+};
 
 export interface TableInfo {
     name: string;
@@ -242,34 +240,8 @@ export function useSQLiteIntrospect() {
 }
 
 // ---------------------------------------------------------------------------
-// Synthesis hook
+// Synthesis hook (types in ../types/api)
 // ---------------------------------------------------------------------------
-
-export interface TableSynthesisConfig {
-    dataset_id: string;
-    table_name: string;
-    sample_rows: number;
-    output_rows?: number | null;
-}
-
-export interface SynthesisRequest {
-    credentials: ConnectorCredentials;
-    database: string;
-    schema_name: string;
-    tables: TableSynthesisConfig[];
-    preserve_relationships: boolean;
-    scale: number;
-}
-
-export interface SynthesisJob {
-    job_id: string;
-    status: 'pending' | 'running' | 'done' | 'failed';
-    progress_message: string;
-    quality_score: number | null;
-    diagnostic_warnings: string[];
-    download_url: string | null;
-    error: string | null;
-}
 
 export function useSynthesis() {
     const [isLoading, setIsLoading] = useState(false);
@@ -291,7 +263,12 @@ export function useSynthesis() {
                 throw new Error(err.detail ?? `HTTP ${res.status}`);
             }
             const data = await res.json();
-            setJob({ job_id: data.job_id, status: data.status, progress_message: '', quality_score: null, diagnostic_warnings: [], download_url: null, error: null });
+            setJob({
+                job_id: data.job_id, status: data.status, progress_message: '',
+                progress_step: null, quality_score: null, diagnostic_warnings: [],
+                download_url: null, error: null, engine: request.engine, seed: request.seed ?? null,
+                sink_name: null,
+            });
             return data.job_id as string;
         } catch (err) {
             const msg = err instanceof Error ? err.message : 'Failed to start synthesis';

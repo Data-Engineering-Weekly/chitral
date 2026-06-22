@@ -163,6 +163,7 @@ class SQLiteConnector(BaseConnector):
                 )
 
             meta_types = self._get_meta_types(conn, table)
+            unique_cols = _get_unique_columns(conn, table)
 
             text_cols: list[str] = []
             fields: list[FieldInfo] = []
@@ -189,6 +190,7 @@ class SQLiteConnector(BaseConnector):
                     data_type=data_type,
                     is_nullable=is_nullable,
                     is_primary_key=is_pk,
+                    is_unique=col_name in unique_cols,
                 ))
 
             if text_cols and not meta_types:
@@ -200,6 +202,22 @@ class SQLiteConnector(BaseConnector):
             return fields
         finally:
             conn.close()
+
+
+def _get_unique_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """Columns covered by a single-column UNIQUE index (declared uniqueness)."""
+    unique: set[str] = set()
+    try:
+        for idx in conn.execute(f'PRAGMA index_list("{table}")').fetchall():
+            # index_list columns: seq, name, unique, origin, partial
+            if not idx[2]:
+                continue
+            cols = conn.execute(f'PRAGMA index_info("{idx[1]}")').fetchall()
+            if len(cols) == 1:
+                unique.add(cols[0][2])
+    except Exception:  # noqa: BLE001
+        pass
+    return unique
 
 
 def detect_json_columns(

@@ -66,8 +66,7 @@ ORDER BY RANDOM()
 LIMIT 10000;
 ```
 
-Adjust `LIMIT` if you need more or fewer rows. 10,000 is a good default for
-SDV training.
+Adjust `LIMIT` if you need more or fewer rows. 10,000 is a good default.
 
 ---
 

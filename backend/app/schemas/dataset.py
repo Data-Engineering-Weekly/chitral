@@ -32,6 +32,42 @@ class FieldSchema(BaseModel):
 
 
 
+class OrderingRule(BaseModel):
+    """Intra-table ordering constraint: lower <= higher on every row."""
+    lower: str = Field(..., min_length=1)
+    higher: str = Field(..., min_length=1)
+
+    @field_validator('higher')
+    @classmethod
+    def distinct_columns(cls, v, info):
+        if info.data.get('lower') == v:
+            raise ValueError("ordering rule columns must differ")
+        return v
+
+
+class SynthesisConfigSchema(BaseModel):
+    """Per-dataset fidelity configuration for the profile engine.
+
+    Columns are referenced by name and re-validated against the dataset's
+    current fields when a synthesis job runs (field renames can leave
+    dangling references — those are dropped with a job warning).
+    """
+    discriminator_column: Optional[str] = None
+    ordering_rules: List[OrderingRule] = Field(default_factory=list)
+    composite_unique_keys: List[List[str]] = Field(default_factory=list)
+
+    @field_validator('composite_unique_keys')
+    @classmethod
+    def groups_need_two_distinct_columns(cls, v):
+        for group in v:
+            distinct = {c for c in group if c.strip()}
+            if len(distinct) < 2:
+                raise ValueError(
+                    "each composite unique key needs at least 2 distinct columns",
+                )
+        return v
+
+
 class DatasetCreate(BaseModel):
     """Schema for creating a new dataset"""
     name: str = Field(..., min_length=1, max_length=200, description="Dataset name")
@@ -43,6 +79,9 @@ class DatasetCreate(BaseModel):
     fields: List[FieldSchema] = Field(default_factory=list)
     position_x: float = Field(default=0, alias="positionX")
     position_y: float = Field(default=0, alias="positionY")
+    synthesis_config: Optional[SynthesisConfigSchema] = Field(
+        None, alias="synthesisConfig",
+    )
 
     @field_validator('ai_synonyms')
     @classmethod
@@ -81,6 +120,9 @@ class DatasetUpdate(BaseModel):
     fields: Optional[List[FieldSchema]] = None
     position_x: Optional[float] = Field(None, alias="positionX")
     position_y: Optional[float] = Field(None, alias="positionY")
+    synthesis_config: Optional[SynthesisConfigSchema] = Field(
+        None, alias="synthesisConfig",
+    )
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -97,6 +139,7 @@ class DatasetResponse(BaseModel):
     fields: List[FieldSchema]
     position_x: float
     position_y: float
+    synthesis_config: Optional[SynthesisConfigSchema] = None
     created_at: datetime
     updated_at: datetime
 

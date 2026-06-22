@@ -4,9 +4,9 @@ JobStore — thread-safe in-memory store for background synthesis jobs.
 Jobs are created when a synthesis request is submitted and updated by the
 background ThreadPoolExecutor thread as the pipeline progresses.
 
-TTL: job result bytes (the ZIP) are discarded 1 hour after creation to
-prevent unbounded memory growth. The job metadata (status, score, error)
-is kept for 24 hours for status polling.
+TTL: a job's disk-backed artifacts (Parquet + cached download ZIPs) are
+removed 1 hour after creation to prevent unbounded disk growth. The job
+metadata (status, score, error) is kept for 24 hours for status polling.
 
 Scope: in-process only. If the server restarts, all jobs are lost.
 A persistent queue (Celery + Redis) is deferred to a future phase.
@@ -35,16 +35,20 @@ class Job:
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     progress_message: str = ""
-    result: Any = None          # ZIP bytes when done; discarded after download
+    progress_step: str | None = None  # structured stage id for UI step indicators
     quality_score: float | None = None
     diagnostic_warnings: list[str] = field(default_factory=list)
     error: str | None = None
+    engine: str | None = None   # "profile"
+    seed: int | None = None     # effective seed for reproducible reruns
+    artifact_dir: str | None = None  # disk-backed Parquet artifacts
+    sink_name: str | None = None     # sink connection the job writes into
 
 
 class JobStore:
     """Thread-safe in-memory job registry."""
 
-    _RESULT_TTL = timedelta(hours=1)    # discard ZIP bytes after this
+    _RESULT_TTL = timedelta(hours=1)    # remove artifact dirs after this
     _JOB_TTL = timedelta(hours=24)      # discard job metadata after this
 
     def __init__(self) -> None:
@@ -83,30 +87,34 @@ class JobStore:
                     setattr(job, key, value)
             job.updated_at = datetime.now(timezone.utc)
 
-    def discard_result(self, job_id: str) -> None:
-        """Free the in-memory ZIP bytes for the given job."""
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job:
-                job.result = None
-
     # ------------------------------------------------------------------
     # TTL cleanup
     # ------------------------------------------------------------------
 
     def _cleanup(self) -> None:
-        """Discard ZIP bytes for old jobs; remove very old job metadata."""
+        """Remove artifact dirs for old jobs; remove very old job metadata."""
         now = datetime.now(timezone.utc)
+        dirs_to_remove: list[str] = []
         with self._lock:
             to_delete = []
             for job_id, job in self._jobs.items():
                 age = now - job.created_at
                 if age > self._JOB_TTL:
                     to_delete.append(job_id)
-                elif age > self._RESULT_TTL and job.result is not None:
-                    job.result = None
+                    if job.artifact_dir:
+                        dirs_to_remove.append(job.artifact_dir)
+                        job.artifact_dir = None
+                elif age > self._RESULT_TTL and job.artifact_dir:
+                    dirs_to_remove.append(job.artifact_dir)
+                    job.artifact_dir = None
             for job_id in to_delete:
                 del self._jobs[job_id]
+
+        # Filesystem work outside the lock
+        if dirs_to_remove:
+            from app.core.artifacts import delete_job_dir
+            for d in dirs_to_remove:
+                delete_job_dir(d)
 
     def _start_cleanup_thread(self) -> None:
         """Start a daemon thread that runs _cleanup() every 15 minutes."""

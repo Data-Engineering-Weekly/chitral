@@ -111,6 +111,80 @@ test.describe('Relationship Dialog', () => {
     await expect(page.locator('.react-flow__edge')).toHaveCount(edgesBefore + 1, { timeout: 5000 });
   });
 
+  test('correlated fan-out toggle persists and is editable in details', async ({ page }) => {
+    const nameA = `corr_a_${Date.now()}`;
+    const nameB = `corr_b_${Date.now()}`;
+    const { nodeA, nodeB } = await createTwoDatasets(page, nameA, nameB);
+
+    await dragEdge(page, nodeA, nodeB);
+    await expect(page.getByText('Configure Relationship')).toBeVisible({ timeout: 5000 });
+
+    const selects = page.locator('select');
+    await selects.nth(1).selectOption({ value: 'id' });
+    await selects.nth(2).selectOption({ value: 'id' });
+
+    // enable correlated fan-out at creation time
+    await page.getByTestId('correlated-fanout-toggle').locator('input').check();
+    await page.getByRole('button', { name: 'Create Relationship' }).click();
+    await expect(page.getByText('Configure Relationship')).toBeHidden();
+
+    // open the details dialog via the new edge
+    const edge = page.locator('.react-flow__edge').last();
+    await edge.click({ force: true });
+    await expect(page.getByText('Relationship Details')).toBeVisible({ timeout: 5000 });
+
+    const toggle = page.getByTestId('details-correlated-fanout').locator('input');
+    await expect(toggle).toBeChecked();
+
+    // flip it off via PATCH
+    await toggle.uncheck();
+    await expect(page.getByText(/fan-out disabled/i)).toBeVisible();
+  });
+
+  test('conditioning column persists and is editable in details', async ({ page }) => {
+    const nameA = `cond_parent_${Date.now()}`;
+    const nameB = `cond_child_${Date.now()}`;
+
+    // Parent needs a non-key attribute to condition on — add "segment"
+    // during creation so the canvas node carries it in data.columns.
+    await page.getByText('+ Add Dataset').click();
+    await page.getByPlaceholder('e.g., dim_customers, fct_orders').fill(nameA);
+    await page.getByRole('button', { name: /Next: Fields/i }).click();
+    await page.getByRole('button', { name: /Add Field/i }).click();
+    await page.getByPlaceholder('Field name').last().fill('segment');
+    await page.getByRole('button', { name: /Create Dataset/i }).click();
+    await expect(page.getByText('Create Dataset').first()).toBeHidden({ timeout: 5000 });
+
+    await createDataset(page, nameB, 'fact');
+    await page.getByText('Auto Layout').click();
+    await page.waitForTimeout(500);
+
+    const nodeA = page.locator('.react-flow__node').filter({ hasText: nameA });
+    const nodeB = page.locator('.react-flow__node').filter({ hasText: nameB });
+    await dragEdge(page, nodeA, nodeB);
+    await expect(page.getByText('Configure Relationship')).toBeVisible({ timeout: 5000 });
+
+    const selects = page.locator('select');
+    await selects.nth(1).selectOption({ value: 'id' });
+    await selects.nth(2).selectOption({ value: 'id' });
+
+    await page.getByTestId('conditioning-column-select').selectOption('segment');
+    await page.getByRole('button', { name: 'Create Relationship' }).click();
+    await expect(page.getByText('Configure Relationship')).toBeHidden();
+
+    // details dialog shows the persisted conditioning column
+    // (dispatchEvent: the edge midpoint can sit behind the taller parent
+    // node, so a positional click would miss the path's hit area)
+    const edge = page.locator('.react-flow__edge').last();
+    await edge.dispatchEvent('click');
+    await expect(page.getByText('Relationship Details')).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId('details-conditioning-column')).toHaveValue('segment');
+
+    // clear via PATCH
+    await page.getByTestId('details-conditioning-column').selectOption('');
+    await expect(page.getByText(/conditioning disabled/i)).toBeVisible();
+  });
+
   test('dialog shows both table names and disables confirm until columns selected', async ({ page }) => {
     const nameA = `tbl_alpha_${Date.now()}`;
     const nameB = `tbl_beta_${Date.now()}`;

@@ -2,6 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { X, Database, Plus, Trash2, GripVertical } from 'lucide-react';
 import { useContextMenuStore } from '../../../stores/contextMenuStore';
 import toast from 'react-hot-toast';
+import { SynthesisConfigSection } from './SynthesisConfigSection';
+import { sanitizeSynthesisConfig } from './synthesisConfigUtils';
+import type { SynthesisConfig } from '../../../types/api';
 
 interface EditMetadataModalProps {
     isOpen: boolean;
@@ -37,6 +40,7 @@ export function EditMetadataModal({ isOpen, onClose, onSuccess, focusFieldIndex 
         ai_instructions: '',
     });
     const [fields, setFields] = useState<FieldData[]>([]);
+    const [synthesisConfig, setSynthesisConfig] = useState<SynthesisConfig>({});
     const [loading, setLoading] = useState(false);
     const fieldRefs = useRef<(HTMLDivElement | null)[]>([]);
 
@@ -77,6 +81,9 @@ export function EditMetadataModal({ isOpen, onClose, onSuccess, focusFieldIndex 
                     ai_synonyms: f.ai_synonyms || f.aiSynonyms || [],
                     position: f.position || 0
                 })));
+            }
+            if (type === 'dataset') {
+                setSynthesisConfig(data.synthesis_config ?? {});
             }
         } catch (err) {
             console.error('Error fetching data:', err);
@@ -127,6 +134,8 @@ export function EditMetadataModal({ isOpen, onClose, onSuccess, focusFieldIndex 
                     ai_synonyms: f.ai_synonyms,
                     position: idx
                 }));
+                // Drop entries referencing renamed/deleted columns before save
+                payload.synthesis_config = sanitizeSynthesisConfig(synthesisConfig, fields);
             }
 
             const res = await fetch(endpoint, {
@@ -365,6 +374,15 @@ export function EditMetadataModal({ isOpen, onClose, onSuccess, focusFieldIndex 
                                     </div>
                                 )}
                             </div>
+                        )}
+
+                        {/* Synthesis fidelity config (Dataset only) */}
+                        {capturedNodeType === 'dataset' && (
+                            <SynthesisConfigSection
+                                fields={fields}
+                                config={synthesisConfig}
+                                onChange={setSynthesisConfig}
+                            />
                         )}
                     </div>
 

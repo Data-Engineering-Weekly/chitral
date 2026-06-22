@@ -144,7 +144,7 @@ class TestSQLiteSampler:
 
         assert sample.data["amount"].dtype.kind == "f"
 
-    def test_json_flattening(self, json_db):
+    def test_json_few_shot_extraction(self, json_db):
         schema = JsonColumnSchema(
             column_name="data",
             total_json_rows=20,
@@ -170,11 +170,12 @@ class TestSQLiteSampler:
             json_schemas={"data": schema},
         )
 
-        assert "data" not in sample.data.columns
-        assert "data__event_type" in sample.data.columns
-        assert "data__amount" in sample.data.columns
+        assert "data" in sample.data.columns  # no flattening — column intact
         assert len(sample.data) == 20
         assert "data" in sample.json_schemas
+        # raw dicts captured for LLM few-shot prompting
+        assert sample.json_samples["data"]
+        assert all(isinstance(s, dict) for s in sample.json_samples["data"])
 
     def test_nonexistent_db_raises(self, tmp_path):
         config = SQLiteConfig(db_path=str(tmp_path / "nonexistent.db"))

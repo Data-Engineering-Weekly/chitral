@@ -20,7 +20,11 @@ def create_dataset(db: Session, dataset: DatasetCreate, autocommit: bool = True)
         ai_instructions=dataset.ai_instructions,
         ai_synonyms=dataset.ai_synonyms,
         position_x=dataset.position_x,
-        position_y=dataset.position_y
+        position_y=dataset.position_y,
+        synthesis_config=(
+            dataset.synthesis_config.model_dump()
+            if dataset.synthesis_config is not None else None
+        ),
     )
     db.add(db_dataset)
     db.flush()  # Get the ID without committing
@@ -73,10 +77,20 @@ def update_dataset(db: Session, dataset_id: str, updates: DatasetUpdate) -> Opti
     # Track changes for audit log
     changes = {}
     update_data = updates.model_dump(exclude_unset=True)
-    
+
     # Handle fields separately
     fields_data = update_data.pop('fields', None)
-    
+
+    # synthesis_config: explicitly provided None/{} must CLEAR the config,
+    # so handle it before the generic skip-None loop below.
+    if 'synthesis_config' in update_data:
+        new_config = update_data.pop('synthesis_config')
+        if dataset.synthesis_config != new_config:
+            changes['synthesis_config'] = {
+                "old": dataset.synthesis_config, "new": new_config,
+            }
+            dataset.synthesis_config = new_config
+
     # Update dataset-level attributes
     for key, value in update_data.items():
         if value is not None:
@@ -242,6 +256,8 @@ def create_relationship(db: Session, relationship: RelationshipCreate, autocommi
         connector_source=relationship.connector_source,
         source_column=relationship.source_column,
         target_column=relationship.target_column,
+        correlated_fanout=relationship.correlated_fanout,
+        conditioning_column=relationship.conditioning_column,
     )
     db.add(db_relationship)
 
@@ -263,6 +279,32 @@ def create_relationship(db: Session, relationship: RelationshipCreate, autocommi
 def get_relationships(db: Session) -> List[Relationship]:
     """Get all relationships"""
     return db.query(Relationship).all()
+
+def update_relationship(db: Session, relationship_id: str, updates) -> Optional[Relationship]:
+    """Partially update a relationship (exclude_unset semantics + audit)."""
+    relationship = db.query(Relationship).filter(Relationship.id == relationship_id).first()
+    if not relationship:
+        return None
+
+    changes = {}
+    update_data = updates.model_dump(exclude_unset=True)
+    for key, value in update_data.items():
+        old_value = getattr(relationship, key, None)
+        if old_value != value:
+            changes[key] = {"old": old_value, "new": value}
+            setattr(relationship, key, value)
+
+    if changes:
+        db.add(AuditLog(
+            entity_type="relationship",
+            entity_id=relationship_id,
+            action="update",
+            changes=changes,
+        ))
+
+    db.commit()
+    db.refresh(relationship)
+    return relationship
 
 def delete_relationship(db: Session, relationship_id: str) -> bool:
     """Delete a relationship"""
@@ -380,3 +422,62 @@ def get_dataset_lineage(
             "total_nodes": len(all_nodes)
         }
     }
+
+
+# ---------------------------------------------------------------------------
+# DataSource CRUD (saved connections)
+# ---------------------------------------------------------------------------
+
+def create_datasource(db: Session, data) -> "DataSource | None":
+    """Create a saved data source. Returns None on duplicate name."""
+    from app.models import DataSource
+
+    existing = db.query(DataSource).filter(DataSource.name == data.name).first()
+    if existing is not None:
+        return None
+    source = DataSource(
+        name=data.name,
+        connector_type=data.connector_type,
+        config=data.config,
+        database=data.database,
+        schema_name=data.schema_name,
+        role=getattr(data, "role", "source"),
+    )
+    db.add(source)
+    db.flush()  # assign the id before the audit row references it
+    db.add(AuditLog(
+        entity_type="datasource",
+        entity_id=source.id,
+        action="create",
+        # never audit-log credentials
+        changes={"name": data.name, "connector_type": data.connector_type},
+    ))
+    db.commit()
+    db.refresh(source)
+    return source
+
+
+def get_datasources(db: Session) -> list:
+    from app.models import DataSource
+    return db.query(DataSource).order_by(DataSource.created_at).all()
+
+
+def get_datasource(db: Session, datasource_id: str):
+    from app.models import DataSource
+    return db.query(DataSource).filter(DataSource.id == datasource_id).first()
+
+
+def delete_datasource(db: Session, datasource_id: str) -> bool:
+    from app.models import DataSource
+    source = db.query(DataSource).filter(DataSource.id == datasource_id).first()
+    if source is None:
+        return False
+    db.delete(source)
+    db.add(AuditLog(
+        entity_type="datasource",
+        entity_id=datasource_id,
+        action="delete",
+        changes={"name": source.name},
+    ))
+    db.commit()
+    return True

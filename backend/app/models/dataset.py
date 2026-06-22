@@ -24,6 +24,13 @@ class Dataset(Base):
     position_x = Column(Float, default=0)
     position_y = Column(Float, default=0)
 
+    # Synthesis fidelity config (profile engine). Columns referenced BY NAME —
+    # re-validated against current fields at generation time. Shape:
+    # {"discriminator_column": str|None,
+    #  "ordering_rules": [{"lower": col, "higher": col}],
+    #  "composite_unique_keys": [[col, col, ...]]}
+    synthesis_config = Column(JSON, nullable=True)
+
     # Metadata
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -43,6 +50,7 @@ class Dataset(Base):
             "ai_synonyms": self.ai_synonyms or [],
             "position_x": self.position_x,
             "position_y": self.position_y,
+            "synthesis_config": self.synthesis_config,
             "fields": [field.to_dict() for field in self.fields],
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,

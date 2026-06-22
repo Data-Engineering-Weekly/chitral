@@ -1,0 +1,200 @@
+"""
+Data source API routes — /api/datasources/*
+
+Saved, named connections so synthesis and imports run with zero credential
+input. Credentials are stored in the app database (internal-tool posture)
+and are used SERVER-SIDE ONLY — no endpoint ever returns the raw config or
+any password.
+"""
+from __future__ import annotations
+
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from app.api.connectors import (
+    _make_config,
+    _make_sqlite_config,
+    run_snowflake_import,
+    run_sqlite_import,
+)
+from app.connectors.base import ConnectorError
+from app.connectors.snowflake.client import SnowflakeConnector
+from app.connectors.sqlite.client import SQLiteConnector
+from app.core.database import get_db
+from app.crud import crud
+from app.schemas.connector import (
+    SnowflakeCredentials,
+    SQLiteCredentials,
+    TableInfoSchema,
+    TableSelector,
+)
+from app.schemas.datasource import (
+    DataSourceCreate,
+    DataSourceImportRequest,
+    DataSourceResponse,
+    DataSourceTestResponse,
+)
+from app.schemas.relationship import SuccessResponse
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/datasources", tags=["datasources"])
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _to_response(source) -> DataSourceResponse:
+    return DataSourceResponse(
+        id=source.id,
+        name=source.name,
+        connector_type=source.connector_type,
+        database=source.database,
+        schema_name=source.schema_name,
+        config_summary=source.summary(),
+        role=source.role or "source",
+        created_at=source.created_at,
+    )
+
+
+def _get_source_or_404(db: Session, datasource_id: str):
+    source = crud.get_datasource(db, datasource_id)
+    if source is None:
+        raise HTTPException(
+            status_code=404, detail=f"Data source '{datasource_id}' not found.",
+        )
+    return source
+
+
+def build_credentials(source) -> SnowflakeCredentials | SQLiteCredentials:
+    """Rebuild typed credentials from a stored source config (server-side)."""
+    if source.connector_type == "sqlite":
+        return SQLiteCredentials(**source.config)
+    return SnowflakeCredentials(**source.config)
+
+
+# ---------------------------------------------------------------------------
+# CRUD
+# ---------------------------------------------------------------------------
+
+@router.post("", response_model=DataSourceResponse, status_code=201)
+async def create_datasource(
+    body: DataSourceCreate,
+    db: Session = Depends(get_db),
+) -> DataSourceResponse:
+    source = crud.create_datasource(db, body)
+    if source is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"A data source named '{body.name}' already exists.",
+        )
+    return _to_response(source)
+
+
+@router.get("", response_model=list[DataSourceResponse])
+async def list_datasources(db: Session = Depends(get_db)) -> list[DataSourceResponse]:
+    return [_to_response(s) for s in crud.get_datasources(db)]
+
+
+@router.delete("/{datasource_id}", response_model=SuccessResponse)
+async def delete_datasource(
+    datasource_id: str,
+    db: Session = Depends(get_db),
+) -> SuccessResponse:
+    if not crud.delete_datasource(db, datasource_id):
+        raise HTTPException(
+            status_code=404, detail=f"Data source '{datasource_id}' not found.",
+        )
+    return SuccessResponse(message="Data source deleted.")
+
+
+# ---------------------------------------------------------------------------
+# Connection operations (server-side credentials)
+# ---------------------------------------------------------------------------
+
+@router.post("/{datasource_id}/test", response_model=DataSourceTestResponse)
+async def test_datasource(
+    datasource_id: str,
+    db: Session = Depends(get_db),
+) -> DataSourceTestResponse:
+    """Verify the stored connection. Returns 200 with success=false on
+    connector failure so the UI can show the error inline."""
+    source = _get_source_or_404(db, datasource_id)
+    creds = build_credentials(source)
+    try:
+        if source.connector_type == "sqlite":
+            connector = SQLiteConnector(_make_sqlite_config(creds))
+            connector.test_connection()
+            tables = connector.list_tables(source.database, source.schema_name)
+            return DataSourceTestResponse(
+                success=True, message="Connected successfully",
+                tables=[t.name for t in tables],
+            )
+        connector = SnowflakeConnector(_make_config(creds))
+        connector.test_connection()
+        return DataSourceTestResponse(
+            success=True, message="Connected successfully",
+            databases=connector.list_databases(),
+        )
+    except ConnectorError as exc:
+        return DataSourceTestResponse(success=False, message=exc.user_message)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Unexpected error testing data source: %s", exc, exc_info=True)
+        return DataSourceTestResponse(
+            success=False, message="An unexpected error occurred.",
+        )
+
+
+@router.post("/{datasource_id}/introspect", response_model=list[TableInfoSchema])
+async def introspect_datasource(
+    datasource_id: str,
+    db: Session = Depends(get_db),
+) -> list[TableInfoSchema]:
+    """List tables using the source's stored database/schema."""
+    source = _get_source_or_404(db, datasource_id)
+    creds = build_credentials(source)
+    connector = (
+        SQLiteConnector(_make_sqlite_config(creds))
+        if source.connector_type == "sqlite"
+        else SnowflakeConnector(_make_config(creds))
+    )
+    try:
+        tables = connector.list_tables(source.database, source.schema_name)
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+    return [
+        TableInfoSchema(
+            name=t.name, schema_name=t.schema, database=t.database,
+            row_count=t.row_count, comment=t.comment,
+        )
+        for t in tables
+    ]
+
+
+@router.post("/{datasource_id}/import", response_model=None)
+async def import_from_datasource(
+    datasource_id: str,
+    body: DataSourceImportRequest,
+    db: Session = Depends(get_db),
+):
+    """Import tables onto the canvas using the stored connection."""
+    source = _get_source_or_404(db, datasource_id)
+    creds = build_credentials(source)
+    if source.connector_type == "sqlite":
+        return run_sqlite_import(
+            db, _make_sqlite_config(creds), body.tables,
+            source.database, source.schema_name,
+        )
+    return run_snowflake_import(
+        db, _make_config(creds),
+        [TableSelector(
+            database=source.database,
+            schema_name=source.schema_name,
+            tables=body.tables,
+        )],
+        body.infer_relationships,
+        min_confidence=0.1,
+        lookback_days=30,
+    )

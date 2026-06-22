@@ -15,6 +15,8 @@ const TYPE_LABELS: Record<string, string> = {
 type RelationshipEdgeData = {
     relationshipType?: string;
     columnPairs?: { source_column: string; target_column: string; role: string }[];
+    correlatedFanout?: boolean;
+    conditioningColumn?: string | null;
 };
 
 export function RelationshipEdge({
@@ -58,6 +60,15 @@ export function RelationshipEdge({
                         <span>{label}</span>
                         {hasConstraints && (
                             <span className="w-1.5 h-1.5 rounded-full bg-purple-400" title="Has constraints" />
+                        )}
+                        {data?.correlatedFanout && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-orange-400" title="Correlated fan-out" />
+                        )}
+                        {data?.conditioningColumn && (
+                            <span
+                                className="w-1.5 h-1.5 rounded-full border border-purple-400 bg-transparent"
+                                title={`Conditioned on ${data.conditioningColumn}`}
+                            />
                         )}
                     </div>
                 </EdgeLabelRenderer>

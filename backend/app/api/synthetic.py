@@ -9,25 +9,23 @@ Endpoints:
 Security:
   - SnowflakeCredentials exist only in request body and in-memory during the job.
     They are never logged or persisted.
-  - Real sample DataFrames are discarded after HMASynthesizer.fit() completes.
+  - Profiling is aggregate-only; the few-shot sampler (opt-in LLM JSON tier)
+    holds a small number of real rows in memory only for prompt assembly.
   - The download response contains only synthetic data.
 """
 from __future__ import annotations
 
-import io
 import logging
-import zipfile
+import secrets
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, make_transient
 
-from app.connectors.base import ConnectorError
+from app.connectors.base import ConnectorError, ConnectorProfileProvider
 from app.connectors.snowflake.client import SnowflakeConfig
 from app.connectors.snowflake.profiler import SnowflakeProfiler
 from app.connectors.snowflake.sampler import SnowflakeSampler
-from app.connectors.snowflake.synthesizer import SDVSynthesizer
 from app.connectors.sqlite.client import SQLiteConfig
 from app.connectors.sqlite.profiler import SQLiteProfiler
 from app.connectors.sqlite.sampler import SQLiteSampler
@@ -65,16 +63,6 @@ def _make_snowflake_config(creds: SnowflakeCredentials) -> SnowflakeConfig:
     )
 
 
-def _build_zip(tables: dict) -> bytes:
-    """Serialize a dict of {table_name: DataFrame} into an in-memory ZIP of CSVs."""
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for table_name, df in tables.items():
-            csv_bytes = df.to_csv(index=False).encode("utf-8")
-            zf.writestr(f"{table_name}.csv", csv_bytes)
-    buf.seek(0)
-    return buf.read()
-
 
 def _run_synthesis_pipeline(
     job_id: str,
@@ -82,21 +70,26 @@ def _run_synthesis_pipeline(
     body: SynthesisRequest,
     datasets: list,
     relationships: list,
+    sink_spec: dict | None = None,
 ) -> None:
     """
     Full synthesis pipeline executed in a background thread.
     Updates job progress at each stage. Never raises — all exceptions
     are caught and stored in job.error with status = FAILED.
     """
-    def update(msg: str, status: JobStatus = JobStatus.RUNNING) -> None:
-        job_store.update(job_id, status=status, progress_message=msg)
+    def update(
+        msg: str, status: JobStatus = JobStatus.RUNNING, step: str | None = None,
+    ) -> None:
+        fields: dict = {"status": status, "progress_message": msg}
+        if step is not None:
+            fields["progress_step"] = step
+        job_store.update(job_id, **fields)
 
     try:
         # ----------------------------------------------------------------
         # Build dataset/relationship metadata helpers
         # ----------------------------------------------------------------
         table_names = [t.table_name for t in body.tables]
-        sample_rows_map = {t.table_name: t.sample_rows for t in body.tables}
 
         # column_types_map: table_name -> {col_name -> lb_type}
         column_types_map: dict[str, dict[str, str]] = {}
@@ -104,28 +97,42 @@ def _run_synthesis_pipeline(
             column_types_map[ds.name] = {f.name: f.data_type for f in ds.fields}
 
         # ----------------------------------------------------------------
-        # Step 1: Profile full tables
+        # Step 1: Profile full tables (via the pluggable ProfileProvider —
+        # the default provider runs SynthLayer's aggregate SQL profilers;
+        # an external profiling system can be swapped in here)
         # ----------------------------------------------------------------
         is_sqlite = isinstance(config, SQLiteConfig)
         connector_label = "SQLite" if is_sqlite else "Snowflake"
 
-        update(f"Profiling {len(table_names)} table(s) from {connector_label}…")
+        update(
+            f"Profiling {len(table_names)} table(s) from {connector_label}…",
+            step="profiling",
+        )
         if is_sqlite:
             profiler = SQLiteProfiler(config)
         else:
             profiler = SnowflakeProfiler(config)
+        provider = ConnectorProfileProvider(profiler)
 
-        profiles = profiler.profile_tables(
+        # Discriminator columns from each dataset's persisted synthesis_config
+        discriminator_map: dict[str, str] = {}
+        for ds in datasets:
+            cfg = getattr(ds, "synthesis_config", None) or {}
+            if cfg.get("discriminator_column"):
+                discriminator_map[ds.name] = cfg["discriminator_column"]
+
+        profiles = provider.get_table_profiles(
             database=body.database,
             schema=body.schema_name,
             table_names=table_names,
             column_types_map=column_types_map,
+            discriminator_map=discriminator_map or None,
         )
 
-        # Row counts from profiler for TABLESAMPLE estimation
+        # Row counts from profiler for TABLESAMPLE estimation (few-shot sampling)
         row_counts = {p.table_name: p.total_rows for p in profiles}
 
-        # Collect JSON schemas for semi-structured column flattening
+        # JSON schemas (drives raw json_samples extraction during few-shot)
         json_schemas_map: dict[str, dict] = {}
         for p in profiles:
             if p.json_schemas:
@@ -140,25 +147,7 @@ def _run_synthesis_pipeline(
             )
 
         # ----------------------------------------------------------------
-        # Step 2: Sample rows
-        # ----------------------------------------------------------------
-        update(f"Sampling up to {max(sample_rows_map.values())} rows per table…")
-        if is_sqlite:
-            sampler = SQLiteSampler(config)
-        else:
-            sampler = SnowflakeSampler(config)
-
-        samples = sampler.sample_tables(
-            database=body.database,
-            schema=body.schema_name,
-            table_names=table_names,
-            max_rows=max(sample_rows_map.values()),
-            row_counts=row_counts,
-            json_schemas_map=json_schemas_map,
-        )
-
-        # ----------------------------------------------------------------
-        # Step 3: Filter relationships to selected tables only
+        # Step 2: Filter relationships to selected tables only
         # ----------------------------------------------------------------
         selected_ds_ids = {ds.id for ds in datasets}
         active_rels = [
@@ -179,58 +168,14 @@ def _run_synthesis_pipeline(
             )
 
         # ----------------------------------------------------------------
-        # Step 4: Train HMASynthesizer
+        # Step 3: Generate (profile engine streams Parquet artifacts to
+        # disk and completes the job itself)
         # ----------------------------------------------------------------
-        llm_generator = None
-        if settings.openai_api_key:
-            from app.connectors.snowflake.llm_json import LLMJsonGenerator
-            llm_generator = LLMJsonGenerator(
-                api_key=settings.openai_api_key,
-                model=settings.openai_model,
-                max_concurrent=settings.openai_max_concurrent,
-                batch_size=settings.llm_batch_size,
-            )
-
-        update("Training SDV synthesizer on sampled data…")
-        synthesizer = SDVSynthesizer(
-            datasets=datasets,
-            relationships=active_rels,
-            profiles=profiles,
-            llm_generator=llm_generator,
-        )
-        synthesizer.train(samples)  # samples are del'd inside train()
-
-        # ----------------------------------------------------------------
-        # Step 5: Generate synthetic data
-        # ----------------------------------------------------------------
-        has_json = any(p.json_schemas for p in profiles)
-        if llm_generator and has_json:
-            update("Generating synthetic data (JSON columns via LLM)…")
-        else:
-            update("Generating synthetic data…")
-        result = synthesizer.generate(scale=body.scale)
-
-        # ----------------------------------------------------------------
-        # Step 6: Serialize to ZIP
-        # ----------------------------------------------------------------
-        update("Serializing to ZIP…")
-        zip_bytes = _build_zip(result.tables)
-
-        # ----------------------------------------------------------------
-        # Done
-        # ----------------------------------------------------------------
-        existing_warnings = job_store.get(job_id)
-        prior_warnings: list[str] = []
-        if existing_warnings:
-            prior_warnings = existing_warnings.diagnostic_warnings or []
-
-        job_store.update(
-            job_id,
-            status=JobStatus.DONE,
-            progress_message="Complete",
-            result=zip_bytes,
-            quality_score=result.quality_score,
-            diagnostic_warnings=prior_warnings + result.diagnostic_warnings,
+        _run_profile_engine(
+            job_id, body, datasets, active_rels, profiles, provider, update,
+            config=config, is_sqlite=is_sqlite,
+            row_counts=row_counts, json_schemas_map=json_schemas_map,
+            sink_spec=sink_spec,
         )
 
     except ConnectorError as exc:
@@ -249,6 +194,227 @@ def _run_synthesis_pipeline(
             error=f"Synthesis failed: {type(exc).__name__}. Check server logs for details.",
             progress_message="Failed",
         )
+
+
+def _run_profile_engine(
+    job_id: str,
+    body: SynthesisRequest,
+    datasets: list,
+    active_rels: list,
+    profiles: list,
+    provider: ConnectorProfileProvider,
+    update,
+    config=None,
+    is_sqlite: bool = False,
+    row_counts: dict | None = None,
+    json_schemas_map: dict | None = None,
+    sink_spec: dict | None = None,
+) -> None:
+    """Profile-driven engine: no sampling, no model training — generate
+    directly from the enriched profiles + relationship fan-out stats,
+    streaming Parquet record batches to disk-backed job artifacts. Memory
+    stays bounded at one batch regardless of total row count."""
+    from app.core.artifacts import (
+        ParquetArtifactWriter,
+        create_job_dir,
+        delete_job_dir,
+    )
+    from app.generation.engine import ProfileSynthesizer
+    from app.generation.graph import resolve_join_columns
+
+    seed = body.seed if body.seed is not None else secrets.randbelow(2**31)
+    job_store.update(job_id, engine="profile", seed=seed)
+
+    # Fan-out profiling for active relationships
+    id_to_name = {ds.id: ds.name for ds in datasets}
+    rel_specs = []
+    for rel in active_rels:
+        parent = id_to_name.get(rel.source_id)
+        child = id_to_name.get(rel.target_id)
+        if not parent or not child:
+            continue
+        parent_col, child_col = resolve_join_columns(rel)
+        if parent_col and child_col:
+            rel_specs.append((parent, parent_col, child, child_col))
+
+    rel_profiles = []
+    if rel_specs:
+        update(
+            f"Profiling fan-out for {len(rel_specs)} relationship(s)…",
+            step="fanout",
+        )
+        rel_profiles = provider.get_relationship_profiles(
+            body.database, body.schema_name, rel_specs,
+        )
+
+    # Cross-table conditioning: child columns profiled per parent-attribute
+    # group over the join. A child's own discriminator takes precedence.
+    cond_specs = []
+    for rel in active_rels:
+        cond_col = getattr(rel, "conditioning_column", None)
+        if not cond_col:
+            continue
+        parent = id_to_name.get(rel.source_id)
+        child = id_to_name.get(rel.target_id)
+        if not parent or not child:
+            continue
+        parent_col, child_col = resolve_join_columns(rel)
+        if not parent_col or not child_col:
+            continue
+        child_ds = next((d for d in datasets if d.name == child), None)
+        child_cfg = (getattr(child_ds, "synthesis_config", None) or {}) if child_ds else {}
+        if child_cfg.get("discriminator_column"):
+            existing = job_store.get(job_id)
+            prior = (existing.diagnostic_warnings or []) if existing else []
+            job_store.update(job_id, diagnostic_warnings=prior + [
+                f"{child}: has its own discriminator column; cross-table "
+                f"conditioning on {parent}.{cond_col} skipped.",
+            ])
+            continue
+        cond_specs.append((parent, parent_col, cond_col, child, child_col))
+
+    conditioned = []
+    if cond_specs:
+        update(
+            f"Profiling cross-table conditioning for {len(cond_specs)} "
+            "relationship(s)…",
+            step="fanout",
+        )
+        conditioned = provider.get_conditioned_child_profiles(
+            body.database, body.schema_name, cond_specs,
+            table_profiles={p.table_name: p for p in profiles},
+        )
+
+    row_targets = {
+        t.table_name: t.output_rows for t in body.tables if t.output_rows
+    }
+
+    # Opt-in LLM template tier: one upfront LLM call per configured JSON
+    # column (template pool), then sample+mutate at scale — cost is O(1)
+    # per column. Unconfigured JSON columns use the structural generator.
+    llm_json_columns = {
+        (t.table_name, col)
+        for t in body.tables for col in (t.llm_json_columns or [])
+    }
+    llm_generator = None
+    if llm_json_columns:
+        if settings.openai_api_key:
+            from app.connectors.snowflake.llm_json import LLMJsonGenerator
+            llm_generator = LLMJsonGenerator(
+                api_key=settings.openai_api_key,
+                model=settings.openai_model,
+                max_concurrent=settings.openai_max_concurrent,
+                batch_size=settings.llm_batch_size,
+            )
+        else:
+            existing = job_store.get(job_id)
+            prior = (existing.diagnostic_warnings or []) if existing else []
+            job_store.update(job_id, diagnostic_warnings=prior + [
+                "llm_json_columns configured but no OpenAI API key set; "
+                "using structural JSON generation.",
+            ])
+
+    synthesizer = ProfileSynthesizer(
+        datasets=datasets,
+        relationships=active_rels,
+        profiles=profiles,
+        rel_profiles=rel_profiles,
+        llm_generator=llm_generator,
+        llm_json_columns=llm_json_columns,
+        seed=seed,
+        row_targets=row_targets,
+        conditioned_profiles=conditioned,
+    )
+
+    # Few-shot examples for LLM template prompts: small sample of ONLY the
+    # configured tables (the structural tier never samples rows).
+    samples = []
+    if llm_generator is not None and settings.llm_include_few_shot and config is not None:
+        llm_tables = sorted({t for t, _ in llm_json_columns})
+        update(
+            f"Sampling few-shot JSON examples from {len(llm_tables)} table(s)…",
+            step="generating",
+        )
+        sampler = SQLiteSampler(config) if is_sqlite else SnowflakeSampler(config)
+        try:
+            samples = sampler.sample_tables(
+                database=body.database,
+                schema=body.schema_name,
+                table_names=llm_tables,
+                max_rows=50,
+                row_counts=row_counts or {},
+                json_schemas_map=json_schemas_map or {},
+            )
+        except ConnectorError:
+            logger.warning("Few-shot sampling failed; LLM templates proceed without examples.")
+
+    synthesizer.train(samples)
+
+    update("Generating synthetic data (profile engine)…", step="generating")
+
+    def gen_progress(msg: str) -> None:
+        update(msg, step="scoring" if msg.startswith("Scoring") else "generating")
+
+    job_dir = create_job_dir(job_id, settings.artifact_dir)
+    try:
+        with ParquetArtifactWriter(job_dir) as writer:
+            score, warnings = synthesizer.generate_to_sink(
+                writer.write_batch, scale=body.scale, progress=gen_progress,
+            )
+    except Exception:
+        delete_job_dir(str(job_dir))
+        raise
+
+    # ----------------------------------------------------------------
+    # Optional sink: materialize the generated tables into the target
+    # database. A sink failure never loses the run — artifacts stay
+    # downloadable and the failure surfaces as a job warning.
+    # ----------------------------------------------------------------
+    complete_msg = "Complete"
+    if sink_spec is not None:
+        from app.generation.sink import (
+            write_artifacts_to_snowflake,
+            write_artifacts_to_sqlite,
+        )
+
+        job_store.update(job_id, sink_name=sink_spec["name"])
+        table_names = [t.table_name for t in body.tables]
+        update(f"Writing tables to sink '{sink_spec['name']}'…", step="writing")
+        try:
+            sink_config = sink_spec["config"]
+            if isinstance(sink_config, SQLiteConfig):
+                written = write_artifacts_to_sqlite(
+                    str(job_dir), sink_config.db_path, table_names,
+                    progress=lambda m: update(m, step="writing"),
+                )
+            else:
+                written = write_artifacts_to_snowflake(
+                    str(job_dir), sink_config,
+                    sink_spec["database"], sink_spec["schema_name"], table_names,
+                    progress=lambda m: update(m, step="writing"),
+                )
+            complete_msg = (
+                f"Complete — wrote {written} table(s) to sink "
+                f"'{sink_spec['name']}'"
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Sink write failed for job %s", job_id)
+            warnings = warnings + [
+                f"Sink write failed: {type(exc).__name__}: {exc}. "
+                "Generated data is still available for download.",
+            ]
+            complete_msg = "Complete — sink write failed (see warnings)"
+
+    existing = job_store.get(job_id)
+    prior_warnings = (existing.diagnostic_warnings or []) if existing else []
+    job_store.update(
+        job_id,
+        status=JobStatus.DONE,
+        progress_message=complete_msg,
+        artifact_dir=str(job_dir),
+        quality_score=score,
+        diagnostic_warnings=prior_warnings + warnings,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -309,16 +475,73 @@ async def generate_synthetic_data(
         except Exception:  # noqa: BLE001
             pass
 
+    # ---- Resolve authentication: saved data source or inline credentials ----
+    if body.datasource_id is not None:
+        from app.api.datasources import build_credentials
+
+        source = crud.get_datasource(db, body.datasource_id)
+        if source is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Data source '{body.datasource_id}' not found.",
+            )
+        if (source.role or "source") != "source":
+            raise HTTPException(
+                status_code=422,
+                detail=f"Data source '{source.name}' is a sink — pick a "
+                       "source connection (real data) to generate from.",
+            )
+        creds = build_credentials(source)
+        # the source's stored database/schema win — the UI sends neither
+        body = body.model_copy(update={
+            "database": source.database,
+            "schema_name": source.schema_name,
+        })
+    else:
+        creds = body.credentials
+
+    # ---- Resolve the optional sink (synthetic data destination) ----
+    sink_spec: dict | None = None
+    if body.sink_id is not None:
+        from app.api.datasources import build_credentials as _build_creds
+
+        sink = crud.get_datasource(db, body.sink_id)
+        if sink is None:
+            raise HTTPException(
+                status_code=422, detail=f"Sink '{body.sink_id}' not found.",
+            )
+        if (sink.role or "source") != "sink":
+            raise HTTPException(
+                status_code=422,
+                detail=f"Connection '{sink.name}' is a source — pick a "
+                       "connection saved with the sink role to write into.",
+            )
+        sink_creds = _build_creds(sink)
+        if isinstance(sink_creds, SQLiteCredentials):
+            sink_config: SnowflakeConfig | SQLiteConfig = SQLiteConfig(
+                db_path=sink_creds.db_path,
+                database=sink_creds.database,
+                schema=sink_creds.schema_name,
+            )
+        else:
+            sink_config = _make_snowflake_config(sink_creds)
+        sink_spec = {
+            "name": sink.name,
+            "config": sink_config,
+            "database": sink.database,
+            "schema_name": sink.schema_name,
+        }
+
     # ---- Create job and submit to background thread ----
     job = job_store.create()
-    if isinstance(body.credentials, SQLiteCredentials):
+    if isinstance(creds, SQLiteCredentials):
         config: SnowflakeConfig | SQLiteConfig = SQLiteConfig(
-            db_path=body.credentials.db_path,
-            database=body.credentials.database,
-            schema=body.credentials.schema_name,
+            db_path=creds.db_path,
+            database=creds.database,
+            schema=creds.schema_name,
         )
     else:
-        config = _make_snowflake_config(body.credentials)
+        config = _make_snowflake_config(creds)
 
     _executor.submit(
         _run_synthesis_pipeline,
@@ -327,6 +550,7 @@ async def generate_synthetic_data(
         body,
         datasets,
         relationships,
+        sink_spec,
     )
 
     return SynthesisJobResponse(
@@ -357,10 +581,14 @@ async def get_synthesis_job_status(job_id: str) -> SynthesisStatusResponse:
         job_id=job.id,
         status=job.status,
         progress_message=job.progress_message,
+        progress_step=job.progress_step,
         quality_score=job.quality_score,
+        sink_name=job.sink_name,
         diagnostic_warnings=job.diagnostic_warnings,
         download_url=download_url,
         error=job.error,
+        engine=job.engine,
+        seed=job.seed,
     )
 
 
@@ -369,11 +597,14 @@ async def get_synthesis_job_status(job_id: str) -> SynthesisStatusResponse:
 # ---------------------------------------------------------------------------
 
 @router.get("/jobs/{job_id}/download")
-async def download_synthetic_data(job_id: str) -> StreamingResponse:
+async def download_synthetic_data(job_id: str, format: str = "csv"):
     """
     Stream the synthetic data ZIP for a completed job.
-    Returns HTTP 409 if the job is not yet done.
-    The ZIP bytes are released from memory after this call.
+
+    Jobs are disk-backed: the ZIP is built batch-wise from Parquet
+    artifacts (``?format=csv`` default, or ``?format=parquet`` for the raw
+    columnar files) and can be downloaded repeatedly until the result TTL
+    expires.
     """
     job = job_store.get(job_id)
     if job is None:
@@ -383,21 +614,26 @@ async def download_synthetic_data(job_id: str) -> StreamingResponse:
             status_code=409,
             detail=f"Job is not ready for download (status: {job.status}).",
         )
-    if job.result is None:
+    if job.artifact_dir is None:
         raise HTTPException(
-            status_code=410,
-            detail="Download has already been claimed or expired.",
+            status_code=410, detail="Download artifacts have expired.",
+        )
+    if format not in ("csv", "parquet"):
+        raise HTTPException(
+            status_code=422, detail="format must be 'csv' or 'parquet'.",
         )
 
-    zip_bytes: bytes = job.result
-    # Free memory — caller has the bytes, job no longer needs them
-    job_store.discard_result(job_id)
+    from app.core.artifacts import build_download_zip
+    from fastapi.responses import FileResponse
 
-    return StreamingResponse(
-        io.BytesIO(zip_bytes),
+    try:
+        zip_path = build_download_zip(job.artifact_dir, fmt=format)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=410, detail="Download artifacts have expired.",
+        )
+    return FileResponse(
+        zip_path,
         media_type="application/zip",
-        headers={
-            "Content-Disposition": f'attachment; filename="synthetic_data_{job_id}.zip"',
-            "Content-Length": str(len(zip_bytes)),
-        },
+        filename=f"synthetic_data_{job_id}_{format}.zip",
     )

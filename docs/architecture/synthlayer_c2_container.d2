@@ -1,0 +1,187 @@
+# SynthLayer — C4 Container (C2) Architecture
+# Branch: scale_data
+# Render: d2 synthlayer_c2_container.d2 synthlayer_c2_container.svg
+
+vars: {
+  d2-config: {
+    layout-engine: elk
+    pad: 60
+  }
+}
+
+direction: down
+
+classes: {
+  actor: {
+    shape: person
+    style.fill: "#E8EAF6"
+    style.stroke: "#3949AB"
+    style.stroke-width: 2
+  }
+  container: {
+    style.fill: "#E3F2FD"
+    style.stroke: "#1565C0"
+    style.stroke-width: 2
+  }
+  component: {
+    style.fill: "#F1F8FF"
+    style.stroke: "#5B9BD5"
+  }
+  worker: {
+    style.fill: "#FFF3E0"
+    style.stroke: "#EF6C00"
+    style.stroke-width: 2
+  }
+  datastore: {
+    shape: cylinder
+    style.fill: "#E8F5E9"
+    style.stroke: "#2E7D32"
+    style.stroke-width: 2
+  }
+  external: {
+    style.fill: "#F3E5F5"
+    style.stroke: "#7B1FA2"
+    style.stroke-width: 2
+    style.stroke-dash: 4
+  }
+  boundary: {
+    style.fill: "#FAFAFA"
+    style.stroke: "#9E9E9E"
+    style.stroke-dash: 3
+    style.font-size: 18
+    style.bold: true
+  }
+}
+
+title: SynthLayer — Container Diagram (C4 / C2)  •  branch: scale_data {
+  shape: text
+  near: top-center
+  style.font-size: 26
+  style.bold: true
+}
+
+# ---------- Actors ----------
+analyst: Data Analyst / Modeler {
+  class: actor
+  tooltip: Builds the semantic model and triggers synthesis on the canvas
+}
+
+admin: Platform Admin {
+  class: actor
+  tooltip: Saves & manages named Snowflake / SQLite connections
+}
+
+# ---------- System boundary ----------
+synthlayer: SynthLayer System {
+  class: boundary
+
+  frontend: Frontend SPA {
+    class: container
+    tooltip: React 19 + Vite + @xyflow/react, Zustand, Tailwind — port 5173
+
+    canvas: Visual Canvas (React Flow)
+    panels: Connector Sidebar + Synthesis Panel
+    canvas.class: component
+    panels.class: component
+  }
+
+  backend: Backend API {
+    class: container
+    tooltip: FastAPI + SQLAlchemy + Uvicorn — port 8000
+
+    api: REST Routers (/api) {
+      class: component
+      datasets: datasets
+      metrics: metrics
+      relationships: relationships
+      connectors: connectors
+      synthetic: synthetic
+      datasources: datasources
+    }
+
+    engine: Synthesis Job Executor {
+      class: worker
+      tooltip: ThreadPoolExecutor (4 workers) — ProfileSynthesizer, PyArrow streaming
+    }
+
+    jobstore: Job Store {
+      class: component
+      shape: stored_data
+      tooltip: In-memory thread-safe job registry with TTL cleanup
+    }
+
+    cnx: Connector Layer {
+      class: component
+      tooltip: Snowflake & SQLite clients — introspect, profile, sample, infer
+    }
+  }
+
+  metadb: Metadata DB {
+    class: datastore
+    tooltip: SQLite synthlayer.db — datasets, fields, metrics, relationships, data_sources, audit_log
+  }
+
+  artifacts: Job Artifacts {
+    class: datastore
+    shape: stored_data
+    style.fill: "#E8F5E9"
+    style.stroke: "#2E7D32"
+    tooltip: Parquet / CSV ZIP output on local filesystem, TTL cleanup
+  }
+}
+
+# ---------- External systems ----------
+snowflake: Snowflake Warehouse {
+  class: external
+  tooltip: Source profiling & schema introspection; optional write-back sink
+}
+
+sqlite_src: SQLite Data Source {
+  class: external
+  tooltip: Local-file alternative source / sink for profiling & write-back
+}
+
+openai: OpenAI API {
+  class: external
+  tooltip: GPT-4o-mini — optional JSON / VARIANT column synthesis
+}
+
+# ---------- Relationships ----------
+analyst -> synthlayer.frontend: Uses (HTTPS) {
+  style.bold: true
+}
+admin -> synthlayer.frontend: Manages connections (HTTPS)
+
+synthlayer.frontend -> synthlayer.backend.api: REST / JSON (fetch) {
+  style.stroke: "#1565C0"
+  style.stroke-width: 2
+}
+
+synthlayer.backend.api -> synthlayer.metadb: Read / write (SQLAlchemy ORM)
+synthlayer.backend.api -> synthlayer.backend.engine: POST /synthetic/generate -> 202 {
+  style.stroke: "#EF6C00"
+}
+synthlayer.backend.api -> synthlayer.backend.jobstore: Register / poll job status
+synthlayer.backend.engine -> synthlayer.backend.jobstore: Update progress
+synthlayer.backend.engine -> synthlayer.backend.cnx: Profile / sample / write
+synthlayer.backend.engine -> synthlayer.artifacts: Write Parquet / CSV
+synthlayer.backend.api -> synthlayer.artifacts: Stream ZIP download
+
+synthlayer.backend.cnx -> snowflake: Introspect / profile / sample (read) {
+  style.stroke: "#7B1FA2"
+}
+synthlayer.backend.cnx -> sqlite_src: Introspect / profile (read) {
+  style.stroke: "#7B1FA2"
+}
+synthlayer.backend.engine -> snowflake: Write-back synthetic tables (sink) {
+  style.stroke: "#7B1FA2"
+  style.stroke-dash: 4
+}
+synthlayer.backend.engine -> sqlite_src: Write-back synthetic tables (sink) {
+  style.stroke: "#7B1FA2"
+  style.stroke-dash: 4
+}
+synthlayer.backend.engine -> openai: Generate JSON columns (opt-in, HTTPS) {
+  style.stroke: "#7B1FA2"
+  style.stroke-dash: 4
+}

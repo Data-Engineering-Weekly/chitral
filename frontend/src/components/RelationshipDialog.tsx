@@ -15,6 +15,8 @@ interface RelationshipDialogProps {
         connection: Connection,
         relationshipType: string,
         columnPairs: ColumnPair[],
+        correlatedFanout: boolean,
+        conditioningColumn: string | null,
     ) => void;
     pendingConnection: Connection | null;
     nodes: Node[];
@@ -42,6 +44,8 @@ export function RelationshipDialog({
 }: RelationshipDialogProps) {
     const [relationshipType, setRelationshipType] = useState<string>('one_to_many');
     const [swapped, setSwapped] = useState(false);
+    const [correlatedFanout, setCorrelatedFanout] = useState(false);
+    const [conditioningColumn, setConditioningColumn] = useState<string>('');
     const [columnPairs, setColumnPairs] = useState<ColumnPair[]>([
         { sourceColumn: '', targetColumn: '', role: 'join_key' },
     ]);
@@ -49,6 +53,8 @@ export function RelationshipDialog({
     const resetState = useCallback(() => {
         setRelationshipType('one_to_many');
         setSwapped(false);
+        setCorrelatedFanout(false);
+        setConditioningColumn('');
         setColumnPairs([{ sourceColumn: '', targetColumn: '', role: 'join_key' }]);
     }, []);
 
@@ -97,6 +103,7 @@ export function RelationshipDialog({
 
     const handleSwap = () => {
         setSwapped((prev) => !prev);
+        setConditioningColumn(''); // parent side changed — selection no longer valid
         setColumnPairs((prev) =>
             prev.map((cp) => ({
                 sourceColumn: cp.targetColumn,
@@ -111,7 +118,10 @@ export function RelationshipDialog({
         const effectiveConnection: Connection = swapped
             ? { source: pendingConnection.target, target: pendingConnection.source, sourceHandle: null, targetHandle: null }
             : pendingConnection;
-        onConfirm(effectiveConnection, relationshipType, columnPairs);
+        onConfirm(
+            effectiveConnection, relationshipType, columnPairs,
+            correlatedFanout, conditioningColumn || null,
+        );
         resetState();
     };
 
@@ -262,7 +272,7 @@ export function RelationshipDialog({
                         <div className="p-3 bg-blue-500/5 border border-blue-500/10 rounded-lg text-xs text-zinc-400 space-y-1">
                             {joinKeyPair && (
                                 <p>
-                                    SDV will ensure{' '}
+                                    Synthesis will ensure{' '}
                                     <span className="text-blue-400 font-mono">{targetName}.{joinKeyPair.targetColumn}</span>{' '}
                                     only contains values from{' '}
                                     <span className="text-blue-400 font-mono">{sourceName}.{joinKeyPair.sourceColumn}</span>.
@@ -285,6 +295,56 @@ export function RelationshipDialog({
                             At least one column pair must have the &quot;Join Key&quot; role.
                         </p>
                     )}
+
+                    {/* Cross-table conditioning (profile engine) */}
+                    <div className="p-3 rounded-lg bg-white/5 border border-white/10 space-y-2">
+                        <span className="block text-sm text-zinc-300">
+                            Condition child columns on a parent attribute
+                        </span>
+                        <span className="block text-xs text-zinc-500">
+                            Profile-engine synthesis: each <span className="font-mono">{targetName}</span> row
+                            inherits the value distributions of its parent&apos;s group (e.g. a
+                            premium customer&apos;s orders get premium-shaped amounts). The top 20
+                            parent values become groups; rarer values fall back to the overall
+                            distribution.
+                        </span>
+                        <select
+                            data-testid="conditioning-column-select"
+                            value={conditioningColumn}
+                            onChange={(e) => setConditioningColumn(e.target.value)}
+                            className="w-full px-3 py-2 bg-white/5 border border-white/10 rounded-lg text-white text-sm focus:outline-none focus:ring-2 focus:ring-purple-500/50 appearance-none cursor-pointer"
+                        >
+                            <option value="" className="bg-zinc-900">None</option>
+                            {sourceColumns.filter((col) => !col.isKey).map((col) => (
+                                <option key={col.name} value={col.name} className="bg-zinc-900">
+                                    {sourceName}.{col.name} ({col.type})
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+
+                    {/* Correlated fan-out (profile engine) */}
+                    <label
+                        className="flex items-start gap-2.5 cursor-pointer p-3 rounded-lg bg-white/5 border border-white/10"
+                        data-testid="correlated-fanout-toggle"
+                    >
+                        <input
+                            type="checkbox"
+                            checked={correlatedFanout}
+                            onChange={(e) => setCorrelatedFanout(e.target.checked)}
+                            className="mt-0.5 w-4 h-4 rounded border-white/10 bg-white/5 accent-purple-500"
+                        />
+                        <span>
+                            <span className="block text-sm text-zinc-300">
+                                Correlate fan-out with sibling relationships
+                            </span>
+                            <span className="block text-xs text-zinc-500 mt-0.5">
+                                During profile-engine synthesis, a &quot;hot&quot; parent row stays hot
+                                in every child table that opts in (e.g. a busy customer has many
+                                orders AND many reviews).
+                            </span>
+                        </span>
+                    </label>
                 </div>
 
                 {/* Footer */}

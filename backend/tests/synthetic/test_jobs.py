@@ -100,27 +100,19 @@ class TestJobStoreUpdate:
         assert errors == [], f"Thread safety errors: {errors}"
 
 
-class TestJobStoreDiscardResult:
-
-    def test_discard_result_clears_result_bytes(self, store):
-        job = store.create()
-        store.update(job.id, result=b"fake-zip-bytes", status=JobStatus.DONE)
-        store.discard_result(job.id)
-        assert store.get(job.id).result is None
-
-    def test_discard_on_nonexistent_job_is_noop(self, store):
-        store.discard_result("nonexistent")
-
-
 class TestJobStoreTTLCleanup:
 
-    def test_cleanup_discards_result_for_old_jobs(self, store):
-        """Jobs older than RESULT_TTL have their result bytes discarded."""
+    def test_cleanup_removes_artifacts_for_old_jobs(self, store, tmp_path):
+        """Jobs older than RESULT_TTL have their artifact dir removed."""
         from datetime import timedelta, timezone
         from datetime import datetime
 
+        artifact_dir = tmp_path / "job-artifacts"
+        artifact_dir.mkdir()
+        (artifact_dir / "t.parquet").write_bytes(b"x")
+
         job = store.create()
-        store.update(job.id, result=b"zip", status=JobStatus.DONE)
+        store.update(job.id, artifact_dir=str(artifact_dir), status=JobStatus.DONE)
 
         # Backdate the job's created_at past the result TTL
         with store._lock:
@@ -129,7 +121,8 @@ class TestJobStoreTTLCleanup:
             )
 
         store._cleanup()
-        assert store.get(job.id).result is None
+        assert store.get(job.id).artifact_dir is None
+        assert not artifact_dir.exists()
 
     def test_cleanup_removes_very_old_job_metadata(self, store):
         """Jobs older than JOB_TTL are removed entirely."""

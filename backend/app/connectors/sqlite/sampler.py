@@ -1,8 +1,8 @@
 """
-SQLiteSampler — fetches a representative row sample from SQLite tables.
+SQLiteSampler — fetches a small row sample from SQLite tables, used to
+extract raw JSON examples for LLM few-shot prompting.
 
-Mirrors SnowflakeSampler but uses SQLite-compatible SQL. Returns the same
-TableSample dataclass so the Synthesizer works unchanged.
+Mirrors SnowflakeSampler and returns the same TableSample dataclass.
 """
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from app.connectors.base import ConnectorError
-from app.connectors.snowflake.json_flattener import flatten_json_column
 from app.connectors.snowflake.sampler import TableSample, _extract_json_samples
 
 if TYPE_CHECKING:
@@ -73,7 +72,6 @@ class SQLiteSampler:
                 for col_name, js in json_schemas.items():
                     if col_name in df.columns and js.fields:
                         raw_json_samples[col_name] = _extract_json_samples(df, col_name)
-                        df = flatten_json_column(df, js)
                         applied_schemas[col_name] = js
 
             return TableSample(
