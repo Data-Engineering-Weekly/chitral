@@ -1,15 +1,23 @@
 import React, { useState } from 'react';
 import { Loader2, CheckCircle2, XCircle } from 'lucide-react';
 import type { SnowflakeCredentials, TestResult } from '../../hooks/useSnowflakeIntrospect';
+import type { ConnectorCredentials } from '../../types/api';
+import { SaveSourceInline } from './SaveSourceInline';
 
 interface SnowflakeFormProps {
     onConnected: (creds: SnowflakeCredentials, databases: string[]) => void;
     onBrowseSchema: (creds: SnowflakeCredentials, database: string, schema: string) => void;
     isLoading: boolean;
     onTest: (creds: SnowflakeCredentials) => Promise<TestResult>;
+    onSaveSource?: (
+        name: string,
+        creds: ConnectorCredentials,
+        database: string,
+        schemaName: string,
+    ) => Promise<{ ok: boolean; message: string }>;
 }
 
-export function SnowflakeForm({ onConnected, onBrowseSchema, isLoading, onTest }: SnowflakeFormProps) {
+export function SnowflakeForm({ onConnected, onBrowseSchema, isLoading, onTest, onSaveSource }: SnowflakeFormProps) {
     const [creds, setCreds] = useState<SnowflakeCredentials>({
         connector_type: 'snowflake',
         account: '',
@@ -144,6 +152,16 @@ export function SnowflakeForm({ onConnected, onBrowseSchema, isLoading, onTest }
                     >
                         Browse Schema →
                     </button>
+
+                    {/* Saving requires database+schema so synthesis is zero-input */}
+                    {canBrowse && onSaveSource && (
+                        <SaveSourceInline
+                            credentials={creds}
+                            database={selectedDatabase}
+                            schemaName={schema}
+                            onSave={onSaveSource}
+                        />
+                    )}
                 </div>
             )}
         </div>

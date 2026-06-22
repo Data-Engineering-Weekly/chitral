@@ -1,9 +1,11 @@
 """
-SnowflakeSampler — fetches a representative row sample for SDV training.
+SnowflakeSampler — fetches a small representative row sample, used to
+extract raw JSON examples for LLM few-shot prompting (the opt-in template
+tier). The profile engine itself never reads sampled rows.
 
-The sample is held in-memory for the duration of the synthesis job and
-discarded (del'd) immediately after HMASynthesizer.fit() completes.
-No row data is ever persisted to disk or the database.
+Samples are held in-memory for the duration of the synthesis job and
+discarded immediately after few-shot capture. No row data is ever
+persisted to disk or the database.
 """
 from __future__ import annotations
 
@@ -14,7 +16,6 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from app.connectors.base import ConnectorError
-from app.connectors.snowflake.json_flattener import flatten_json_column
 
 if TYPE_CHECKING:
     from app.connectors.snowflake.json_flattener import JsonColumnSchema
@@ -121,15 +122,13 @@ class SnowflakeSampler:
                     "DataFrame is empty after sampling.",
                 )
 
-            # Preserve raw JSON samples for LLM few-shot prompting,
-            # then flatten for SDV.
+            # Preserve raw JSON samples for LLM few-shot prompting
             applied_schemas: dict[str, "JsonColumnSchema"] = {}
             raw_json_samples: dict[str, list[dict]] = {}
             if json_schemas:
                 for col_name, js in json_schemas.items():
                     if col_name in df.columns and js.fields:
                         raw_json_samples[col_name] = _extract_json_samples(df, col_name)
-                        df = flatten_json_column(df, js)
                         applied_schemas[col_name] = js
 
             return TableSample(

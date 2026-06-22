@@ -1,8 +1,9 @@
 import { Handle, Position, type NodeProps, type Node } from '@xyflow/react';
-import { Database, MoreHorizontal, GitBranch } from 'lucide-react';
+import { ArrowUpDown, Database, KeyRound, MoreHorizontal, GitBranch, Split } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useFocusMode } from '../../hooks/useFocusMode';
 import { useContextMenuStore } from '../../stores/contextMenuStore';
+import type { SynthesisConfig } from '../../types/api';
 
 type Column = {
     name: string;
@@ -14,11 +15,18 @@ type DatasetData = {
     label: string;
     columns: Column[];
     health?: number;
+    synthesisConfig?: SynthesisConfig | null;
 };
 
 export function DatasetNode({ data, selected, id }: NodeProps<Node<DatasetData>>) {
     const { showLineage } = useFocusMode();
     const { openMenu } = useContextMenuStore();
+
+    const cfg = data.synthesisConfig;
+    const orderingCount = cfg?.ordering_rules?.length ?? 0;
+    const compositeCount = cfg?.composite_unique_keys?.length ?? 0;
+    const discriminator = cfg?.discriminator_column ?? null;
+    const hasSynthesisBadges = orderingCount > 0 || compositeCount > 0 || !!discriminator;
 
     const handleMenuClick = (e: React.MouseEvent) => {
         e.stopPropagation();
@@ -95,6 +103,39 @@ export function DatasetNode({ data, selected, id }: NodeProps<Node<DatasetData>>
                     </div>
                 )}
             </div>
+
+            {/* Synthesis config badges */}
+            {hasSynthesisBadges && (
+                <div
+                    data-testid="synthesis-badges"
+                    className="flex items-center gap-2 border-t border-white/5 px-4 py-2"
+                >
+                    {orderingCount > 0 && (
+                        <span
+                            title={`${orderingCount} ordering rule${orderingCount !== 1 ? 's' : ''}`}
+                            className="flex items-center gap-1 text-[10px] text-purple-300/80"
+                        >
+                            <ArrowUpDown size={10} /> {orderingCount}
+                        </span>
+                    )}
+                    {compositeCount > 0 && (
+                        <span
+                            title={`${compositeCount} composite unique key${compositeCount !== 1 ? 's' : ''}`}
+                            className="flex items-center gap-1 text-[10px] text-amber-300/80"
+                        >
+                            <KeyRound size={10} /> {compositeCount}
+                        </span>
+                    )}
+                    {discriminator && (
+                        <span
+                            title={`Discriminator: ${discriminator}`}
+                            className="flex items-center gap-1 text-[10px] text-blue-300/80"
+                        >
+                            <Split size={10} /> {discriminator}
+                        </span>
+                    )}
+                </div>
+            )}
 
             {/* Footer / Health */}
             {data.health !== undefined && (

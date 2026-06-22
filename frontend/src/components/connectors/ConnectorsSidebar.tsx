@@ -4,6 +4,7 @@ import { SnowflakeForm } from './SnowflakeForm';
 import { SQLiteForm } from './SQLiteForm';
 import { SchemaPreview } from './SchemaPreview';
 import { ImportConfirmDialog } from './ImportConfirmDialog';
+import { SavedSourcesList } from './SavedSourcesList';
 import {
     useSnowflakeIntrospect,
     useSQLiteIntrospect,
@@ -11,6 +12,8 @@ import {
     type SQLiteCredentials,
     type TableInfo,
 } from '../../hooks/useSnowflakeIntrospect';
+import { useDataSources } from '../../hooks/useDataSources';
+import type { DataSourceResponse } from '../../types/api';
 
 type ConnectorType = 'snowflake' | 'sqlite';
 type Step = 'connect' | 'browse' | 'confirm';
@@ -31,9 +34,13 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
     const [selectedTables, setSelectedTables] = useState<Set<string>>(new Set());
     const [showConfirm, setShowConfirm] = useState(false);
     const [importWarnings, setImportWarnings] = useState<string[]>([]);
+    // when browsing via a saved source, import runs server-side by id
+    const [usedSourceId, setUsedSourceId] = useState<string | null>(null);
+    const [useSourceError, setUseSourceError] = useState<string | null>(null);
 
     const snowflake = useSnowflakeIntrospect();
     const sqlite = useSQLiteIntrospect();
+    const dataSources = useDataSources(isOpen);
 
     const isLoading = snowflake.isLoading || sqlite.isLoading;
 
@@ -62,11 +69,33 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
         setStep('browse');
     };
 
+    // Saved data source flow — credentials stay server-side
+    const handleUseSource = async (source: DataSourceResponse) => {
+        setUseSourceError(null);
+        try {
+            const result = await dataSources.introspectSource(source.id);
+            setUsedSourceId(source.id);
+            setActiveCreds(null);
+            setActiveDatabase(source.database);
+            setActiveSchema(source.schema_name);
+            setTables(result);
+            setSelectedTables(new Set());
+            setStep('browse');
+        } catch (err) {
+            setUseSourceError(
+                err instanceof Error ? err.message : 'Could not connect to the saved source',
+            );
+        }
+    };
+
     const handleImport = async () => {
-        if (!activeCreds || selectedTables.size === 0) return;
+        if (selectedTables.size === 0) return;
+        if (!usedSourceId && !activeCreds) return;
 
         let result;
-        if (connectorType === 'sqlite') {
+        if (usedSourceId) {
+            result = await dataSources.importFromSource(usedSourceId, [...selectedTables]);
+        } else if (connectorType === 'sqlite') {
             result = await sqlite.importTables(
                 activeCreds as SQLiteCredentials,
                 [...selectedTables],
@@ -87,6 +116,7 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
             setTimeout(() => {
                 setStep('connect');
                 setActiveCreds(null);
+                setUsedSourceId(null);
                 setTables([]);
                 setSelectedTables(new Set());
                 setImportWarnings([]);
@@ -99,6 +129,7 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
         setConnectorType(type);
         setStep('connect');
         setActiveCreds(null);
+        setUsedSourceId(null);
         setTables([]);
         setSelectedTables(new Set());
         setImportWarnings([]);
@@ -156,12 +187,26 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
 
                 {/* Content */}
                 <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+                    {step === 'connect' && (
+                        <>
+                            <SavedSourcesList
+                                sources={dataSources.sources}
+                                onUse={handleUseSource}
+                                onDelete={dataSources.deleteSource}
+                            />
+                            {useSourceError && (
+                                <p className="text-xs text-red-400">{useSourceError}</p>
+                            )}
+                        </>
+                    )}
+
                     {step === 'connect' && connectorType === 'snowflake' && (
                         <SnowflakeForm
                             onConnected={handleSnowflakeConnected}
                             onBrowseSchema={handleSnowflakeBrowseSchema}
                             isLoading={snowflake.isLoading}
                             onTest={snowflake.testConnection}
+                            onSaveSource={dataSources.createSource}
                         />
                     )}
 
@@ -171,16 +216,17 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
                             isLoading={sqlite.isLoading}
                             onTest={sqlite.testConnection}
                             onIntrospect={sqlite.introspect}
+                            onSaveSource={dataSources.createSource}
                         />
                     )}
 
                     {step === 'browse' && (
                         <div className="space-y-4">
                             <button
-                                onClick={() => setStep('connect')}
+                                onClick={() => { setStep('connect'); setUsedSourceId(null); }}
                                 className="text-xs text-zinc-500 hover:text-zinc-300 transition-colors flex items-center gap-1"
                             >
-                                &larr; Back to credentials
+                                &larr; Back
                             </button>
 
                             <SchemaPreview

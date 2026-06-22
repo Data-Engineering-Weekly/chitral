@@ -7,6 +7,7 @@ from typing import List
 
 from app.core.database import get_db
 from app.schemas import RelationshipCreate, RelationshipResponse, SuccessResponse
+from app.schemas.relationship import RelationshipUpdate
 from app.crud import crud
 
 router = APIRouter(prefix="/relationships", tags=["relationships"])
@@ -25,6 +26,18 @@ async def get_relationships(db: Session = Depends(get_db)):
     """Get all relationships"""
     relationships = crud.get_relationships(db)
     return relationships
+
+@router.patch("/{relationship_id}", response_model=RelationshipResponse)
+async def update_relationship(
+    relationship_id: str,
+    updates: RelationshipUpdate,
+    db: Session = Depends(get_db),
+):
+    """Partially update a relationship (e.g. toggle correlated fan-out)."""
+    relationship = crud.update_relationship(db, relationship_id, updates)
+    if relationship is None:
+        raise HTTPException(status_code=404, detail="Relationship not found")
+    return relationship
 
 @router.delete("/{relationship_id}", response_model=SuccessResponse)
 async def delete_relationship(relationship_id: str, db: Session = Depends(get_db)):

@@ -137,13 +137,14 @@ class TestSampleTable:
 
 
 # ---------------------------------------------------------------------------
-# Tests: JSON schema flattening
+# Tests: JSON few-shot sample extraction
 # ---------------------------------------------------------------------------
 
 class TestSampleWithJsonSchemas:
 
-    def test_json_schemas_flattens_columns(self):
-        """Passing json_schemas flattens JSON columns in the sampled DataFrame."""
+    def test_json_schemas_extracts_raw_few_shot_samples(self):
+        """Passing json_schemas captures raw JSON dicts for LLM few-shot
+        prompting; the sampled column itself stays intact."""
         from app.connectors.snowflake.json_flattener import JsonColumnSchema, JsonFieldInfo
 
         rows = [
@@ -169,10 +170,10 @@ class TestSampleWithJsonSchemas:
             json_schemas={"properties": js},
         )
 
-        assert "properties" not in result.data.columns
-        assert "properties__browser" in result.data.columns
-        assert "properties__page" in result.data.columns
-        assert list(result.data["properties__browser"]) == ["Chrome", "Firefox"]
+        assert "properties" in result.data.columns  # no flattening
+        samples = result.json_samples["properties"]
+        assert {"browser": "Chrome", "page": "/home"} in samples
+        assert "properties" in result.json_schemas
 
     def test_without_json_schemas_unchanged(self):
         """No json_schemas → DataFrame is unchanged."""

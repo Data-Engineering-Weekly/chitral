@@ -7,19 +7,19 @@ Three independent abstractions:
 - BaseSynthesizer           — synthetic data generation
 
 Keeping them separate allows mix-and-match:
-  e.g. SnowflakeConnector + SnowflakeRelationshipInferrer + SDVSynthesizer today,
+  e.g. SnowflakeConnector + SnowflakeRelationshipInferrer + ProfileSynthesizer today,
        BigQueryConnector   + BigQueryRelationshipInferrer  + REaLTabSynthesizer tomorrow.
 """
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
 if TYPE_CHECKING:
-    from app.connectors.snowflake.profiler import TableProfile
+    from app.connectors.snowflake.profiler import RelationshipProfile, TableProfile
     from app.connectors.snowflake.sampler import TableSample
     from app.models import Dataset, Relationship
 
@@ -44,6 +44,11 @@ class FieldInfo:
     is_nullable: bool
     is_primary_key: bool
     comment: str | None = None
+    # Declared single-column UNIQUE constraint/index. A hint only — some
+    # warehouses (Snowflake) declare but do not enforce uniqueness, so the
+    # profiler's statistical detection (ColumnProfile.uniqueness) is
+    # authoritative for generation.
+    is_unique: bool = False
     # NOTE: no foreign_key field — FK constraints are not used for relationship inference
 
 
@@ -161,6 +166,7 @@ class BaseProfiler:
         schema: str,
         table: str,
         column_types: dict[str, str] | None = None,
+        discriminator_column: str | None = None,
     ) -> "TableProfile":
         raise NotImplementedError
 
@@ -170,13 +176,16 @@ class BaseProfiler:
         schema: str,
         table_names: list[str],
         column_types_map: dict[str, dict[str, str]] | None = None,
+        discriminator_map: dict[str, str] | None = None,
     ) -> "list[TableProfile]":
         column_types_map = column_types_map or {}
+        discriminator_map = discriminator_map or {}
         if len(table_names) <= 1:
             return [
                 self.profile_table(
                     database=database, schema=schema, table=table,
                     column_types=column_types_map.get(table),
+                    discriminator_column=discriminator_map.get(table),
                 )
                 for table in table_names
             ]
@@ -190,6 +199,7 @@ class BaseProfiler:
                     self.profile_table,
                     database=database, schema=schema, table=table,
                     column_types=column_types_map.get(table),
+                    discriminator_column=discriminator_map.get(table),
                 ): table
                 for table in table_names
             }
@@ -199,6 +209,152 @@ class BaseProfiler:
                 results[table] = future.result()
 
         return [results[t] for t in table_names]
+
+    def profile_relationships(
+        self,
+        database: str,
+        schema: str,
+        rel_specs: "list[tuple[str, str, str, str]]",
+    ) -> "list[RelationshipProfile]":
+        """Profile FK fan-out distributions for the given relationships.
+
+        Each spec is ``(parent_table, parent_column, child_table, child_column)``.
+        Optional: profilers that don't implement it fall back to engine
+        defaults (the profile-driven generator uses a uniform fan-out).
+        """
+        raise NotImplementedError
+
+    def profile_conditioned_children(
+        self,
+        database: str,
+        schema: str,
+        specs: "list[tuple[str, str, str, str, str]]",
+        table_profiles: "dict[str, Any] | None" = None,
+    ) -> "list[Any]":
+        """Cross-table conditioning: child column stats bucketed by a PARENT
+        attribute over the join. Each spec is ``(parent_table,
+        parent_key_col, conditioning_col, child_table, child_fk_col)``.
+        Optional: profilers that don't implement it simply skip conditioning.
+        """
+        raise NotImplementedError
+
+
+# ---------------------------------------------------------------------------
+# ProfileProvider — pluggable source of profiling statistics
+# ---------------------------------------------------------------------------
+
+class ProfileProvider(ABC):
+    """Abstract source of table/relationship profiles for synthesis.
+
+    The generation engine consumes profiles exclusively through this
+    interface. The default implementation (:class:`ConnectorProfileProvider`)
+    runs SynthLayer's aggregate SQL profilers, but an organization with an
+    existing profiling/metadata system (data catalog, dbt artifacts,
+    observability store, …) can implement this interface and return
+    ``TableProfile`` / ``RelationshipProfile`` objects built from statistics
+    it already has — no warehouse queries required.
+    """
+
+    @abstractmethod
+    def get_table_profiles(
+        self,
+        database: str,
+        schema: str,
+        table_names: list[str],
+        column_types_map: dict[str, dict[str, str]] | None = None,
+        discriminator_map: dict[str, str] | None = None,
+    ) -> "list[TableProfile]":
+        """Return one TableProfile per requested table, in request order.
+
+        discriminator_map (table -> column) requests per-group conditional
+        statistics; providers that can't supply them may ignore the hint.
+        """
+        ...
+
+    @abstractmethod
+    def get_relationship_profiles(
+        self,
+        database: str,
+        schema: str,
+        rel_specs: "list[tuple[str, str, str, str]]",
+    ) -> "list[RelationshipProfile]":
+        """Return fan-out profiles for ``(parent_table, parent_col, child_table, child_col)`` specs.
+
+        May return fewer entries than specs (or an empty list) when fan-out
+        statistics are unavailable; the engine falls back to uniform fan-out.
+        """
+        ...
+
+    def get_conditioned_child_profiles(
+        self,
+        database: str,
+        schema: str,
+        specs: "list[tuple[str, str, str, str, str]]",
+        table_profiles: "dict[str, TableProfile] | None" = None,
+    ) -> "list[Any]":
+        """Cross-table conditioning profiles (ConditionedChildProfile).
+
+        Each spec is ``(parent_table, parent_key_col, conditioning_col,
+        child_table, child_fk_col)``. NON-abstract with an empty default so
+        existing external providers keep working — returning [] simply
+        disables cross-table conditioning.
+        """
+        return []
+
+
+class ConnectorProfileProvider(ProfileProvider):
+    """Default ProfileProvider backed by a connector's :class:`BaseProfiler`."""
+
+    def __init__(self, profiler: BaseProfiler) -> None:
+        self._profiler = profiler
+
+    def get_table_profiles(
+        self,
+        database: str,
+        schema: str,
+        table_names: list[str],
+        column_types_map: dict[str, dict[str, str]] | None = None,
+        discriminator_map: dict[str, str] | None = None,
+    ) -> "list[TableProfile]":
+        return self._profiler.profile_tables(
+            database=database,
+            schema=schema,
+            table_names=table_names,
+            column_types_map=column_types_map,
+            discriminator_map=discriminator_map,
+        )
+
+    def get_relationship_profiles(
+        self,
+        database: str,
+        schema: str,
+        rel_specs: "list[tuple[str, str, str, str]]",
+    ) -> "list[RelationshipProfile]":
+        if not rel_specs:
+            return []
+        try:
+            return self._profiler.profile_relationships(
+                database=database, schema=schema, rel_specs=rel_specs,
+            )
+        except NotImplementedError:
+            return []
+
+    def get_conditioned_child_profiles(
+        self,
+        database: str,
+        schema: str,
+        specs: "list[tuple[str, str, str, str, str]]",
+        table_profiles: "dict[str, TableProfile] | None" = None,
+    ) -> "list[Any]":
+        if not specs:
+            return []
+        try:
+            return self._profiler.profile_conditioned_children(
+                database=database, schema=schema, specs=specs,
+                table_profiles=table_profiles,
+            )
+        except NotImplementedError:
+            return []
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +376,7 @@ class SynthesisResult:
 class BaseSynthesizer(ABC):
     """Abstract interface for multi-table synthetic data generators.
 
-    Concrete implementations (e.g. ``SDVSynthesizer``) translate profiled
+    Concrete implementations (e.g. ``ProfileSynthesizer``) translate profiled
     metadata + sampled rows into synthetic DataFrames.  The API layer and
     orchestration code depend only on this interface, making it possible to
     swap synthesis engines without touching the rest of the pipeline.

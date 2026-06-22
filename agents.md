@@ -45,7 +45,7 @@ uv run pytest tests/synthetic/test_sqlite_profiler.py -v
 ```bash
 cd backend
 uv sync                     # core dependencies only
-uv sync --extra connectors  # includes Snowflake, SDV, pandas
+uv sync --extra connectors  # includes Snowflake, pandas, numpy, pyarrow
 ```
 
 **Do not** use `pip install` or `python -m pytest` directly. Always use `uv run`.

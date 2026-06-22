@@ -24,8 +24,18 @@ class Relationship(Base):
     target_column = Column(String)               # join column on the target table
 
     # Structured column pairs: [{source_column, target_column, role}]
-    # role is "join_key" (FK for SDV) or "constraint" (co-match enforced post-synthesis)
+    # role is "join_key" (FK sampling) or "constraint" (co-match from sampled parent row)
     column_pairs = Column(JSON, default=list)
+
+    # Profile engine: share per-parent fan-out "hotness" with sibling
+    # relationships of the same parent — a hot parent is hot in every
+    # opted-in child table (rank-correlated, no extra profiling).
+    correlated_fanout = Column(Boolean, default=False)
+
+    # Profile engine: PARENT column whose value buckets condition the child
+    # table's column distributions (HMA-style cross-table fidelity). Child
+    # rows inherit the group of the parent row their FK sampled.
+    conditioning_column = Column(String)
 
     # Metadata
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -45,6 +55,8 @@ class Relationship(Base):
             "source_column": self.source_column,
             "target_column": self.target_column,
             "column_pairs": self.column_pairs or [],
+            "correlated_fanout": bool(self.correlated_fanout),
+            "conditioning_column": self.conditioning_column,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
 

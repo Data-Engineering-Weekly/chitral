@@ -12,7 +12,7 @@ from sqlalchemy import text
 
 from app.core.config import settings
 from app.core.database import get_db, init_db
-from app.api import datasets, metrics, relationships, connectors, synthetic
+from app.api import datasets, metrics, relationships, connectors, synthetic, datasources
 from app.crud import crud
 from app.models import Relationship
 from app.schemas import DatasetCreate, DatasetUpdate, FieldSchema, MetricCreate, MetricUpdate, RelationshipCreate
@@ -47,6 +47,7 @@ app.include_router(metrics.router, prefix=settings.api_prefix)
 app.include_router(relationships.router, prefix=settings.api_prefix)
 app.include_router(connectors.router, prefix=settings.api_prefix)
 app.include_router(synthetic.router, prefix=settings.api_prefix)
+app.include_router(datasources.router, prefix=settings.api_prefix)
 
 # ==================== Health & Export Endpoints ====================
 
@@ -142,7 +143,9 @@ async def get_spec_legacy(db: Session = Depends(get_db)):
                     }
                     for field in dataset.fields
                 ],
-                "health": min(len(dataset.fields) * 10, 100)
+                "health": min(len(dataset.fields) * 10, 100),
+                # read-only for canvas badges; POST /spec ignores it
+                "synthesisConfig": dataset.synthesis_config,
             }
         })
     
@@ -171,6 +174,8 @@ async def get_spec_legacy(db: Session = Depends(get_db)):
             "data": {
                 "relationshipType": rel.relationship_type,
                 "columnPairs": rel.column_pairs or [],
+                "correlatedFanout": bool(getattr(rel, "correlated_fanout", False)),
+                "conditioningColumn": getattr(rel, "conditioning_column", None),
             },
         }
         for rel in relationships_list
@@ -299,13 +304,18 @@ async def save_spec_legacy(data: dict, db: Session = Depends(get_db)):
                 crud.create_relationship(db, rel_data)
         
         # Only delete relationships that were removed from the canvas AND
-        # are not API-created relationships with column_pairs metadata.
-        # This prevents the debounced save from wiping rich relationships
-        # that haven't yet appeared as React Flow edges.
+        # are not API-created relationships carrying rich metadata
+        # (column_pairs or a correlated_fanout flag). This prevents the
+        # debounced save from wiping relationships that haven't yet
+        # appeared as React Flow edges.
         for rel_id in existing_relationship_ids:
             if rel_id not in current_relationship_ids:
                 existing_rel = db.query(Relationship).filter(Relationship.id == rel_id).first()
-                if existing_rel and existing_rel.column_pairs:
+                if existing_rel and (
+                    existing_rel.column_pairs
+                    or getattr(existing_rel, "correlated_fanout", False)
+                    or getattr(existing_rel, "conditioning_column", None)
+                ):
                     continue
                 crud.delete_relationship(db, rel_id)
         

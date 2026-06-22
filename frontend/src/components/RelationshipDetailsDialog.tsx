@@ -1,5 +1,8 @@
+import { useEffect, useState } from 'react';
 import { X, GitBranch, Trash2 } from 'lucide-react';
 import type { Edge, Node } from '@xyflow/react';
+import toast from 'react-hot-toast';
+import { API_BASE } from '../types/api';
 
 interface ColumnPairData {
     source_column: string;
@@ -28,14 +31,33 @@ export function RelationshipDetailsDialog({
     edge,
     nodes,
 }: RelationshipDetailsDialogProps) {
+    const data = edge?.data as {
+        relationshipType?: string;
+        columnPairs?: ColumnPairData[];
+        correlatedFanout?: boolean;
+        conditioningColumn?: string | null;
+    } | undefined;
+
+    const [correlatedFanout, setCorrelatedFanout] = useState(false);
+    const [conditioningColumn, setConditioningColumn] = useState('');
+    const [saving, setSaving] = useState(false);
+
+    useEffect(() => {
+        if (isOpen) {
+            setCorrelatedFanout(data?.correlatedFanout ?? false);
+            setConditioningColumn(data?.conditioningColumn ?? '');
+        }
+    }, [isOpen, data?.correlatedFanout, data?.conditioningColumn]);
+
     if (!isOpen || !edge) return null;
 
     const sourceNode = nodes.find((n) => n.id === edge.source);
     const targetNode = nodes.find((n) => n.id === edge.target);
     const sourceName = (sourceNode?.data as Record<string, unknown>)?.label as string ?? edge.source;
     const targetName = (targetNode?.data as Record<string, unknown>)?.label as string ?? edge.target;
+    const sourceColumns = ((sourceNode?.data as Record<string, unknown>)?.columns
+        ?? []) as { name: string; type: string; isKey?: boolean }[];
 
-    const data = edge.data as { relationshipType?: string; columnPairs?: ColumnPairData[] } | undefined;
     const relType = data?.relationshipType;
     const columnPairs = data?.columnPairs ?? [];
     const joinKeys = columnPairs.filter((cp) => cp.role === 'join_key');
@@ -44,6 +66,53 @@ export function RelationshipDetailsDialog({
     const handleDelete = () => {
         onDelete(edge.id);
         onClose();
+    };
+
+    const toggleCorrelatedFanout = async (value: boolean) => {
+        setCorrelatedFanout(value);
+        setSaving(true);
+        try {
+            const res = await fetch(`${API_BASE}/relationships/${edge.id}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ correlated_fanout: value }),
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            if (edge.data) {
+                (edge.data as Record<string, unknown>).correlatedFanout = value;
+            }
+            toast.success(value ? 'Correlated fan-out enabled' : 'Correlated fan-out disabled');
+        } catch {
+            setCorrelatedFanout(!value);
+            toast.error('Failed to update relationship');
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const updateConditioningColumn = async (value: string) => {
+        const previous = conditioningColumn;
+        setConditioningColumn(value);
+        setSaving(true);
+        try {
+            const res = await fetch(`${API_BASE}/relationships/${edge.id}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ conditioning_column: value || null }),
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            if (edge.data) {
+                (edge.data as Record<string, unknown>).conditioningColumn = value || null;
+            }
+            toast.success(value
+                ? `Conditioning on ${sourceName}.${value}`
+                : 'Cross-table conditioning disabled');
+        } catch {
+            setConditioningColumn(previous);
+            toast.error('Failed to update relationship');
+        } finally {
+            setSaving(false);
+        }
     };
 
     return (
@@ -129,6 +198,64 @@ export function RelationshipDetailsDialog({
                             </p>
                         </div>
                     )}
+
+                    {/* Correlated fan-out toggle */}
+                    <div>
+                        <label className="block text-xs font-medium text-zinc-500 uppercase tracking-wider mb-2">
+                            Synthesis
+                        </label>
+                        <label
+                            className="flex items-start gap-2.5 cursor-pointer"
+                            data-testid="details-correlated-fanout"
+                        >
+                            <input
+                                type="checkbox"
+                                checked={correlatedFanout}
+                                disabled={saving}
+                                onChange={(e) => toggleCorrelatedFanout(e.target.checked)}
+                                className="mt-0.5 w-4 h-4 rounded border-white/10 bg-white/5 accent-purple-500"
+                            />
+                            <span>
+                                <span className="block text-sm text-zinc-300">
+                                    Correlate fan-out with sibling relationships
+                                </span>
+                                <span className="block text-xs text-zinc-500 mt-0.5">
+                                    Hot parents stay hot across all child tables that opt in
+                                    (profile engine).
+                                </span>
+                            </span>
+                        </label>
+
+                        <div className="mt-4">
+                            <span className="block text-sm text-zinc-300 mb-1">
+                                Condition child columns on parent attribute
+                            </span>
+                            <span className="block text-xs text-zinc-500 mb-2">
+                                Each {targetName} row inherits the value distributions of its
+                                parent&apos;s group (top 20 values; rarer fall back to overall).
+                            </span>
+                            <select
+                                data-testid="details-conditioning-column"
+                                value={conditioningColumn}
+                                disabled={saving}
+                                onChange={(e) => updateConditioningColumn(e.target.value)}
+                                className="w-full px-3 py-2 bg-white/5 border border-white/10 rounded-lg text-white text-sm focus:outline-none focus:ring-2 focus:ring-purple-500/50 appearance-none cursor-pointer disabled:opacity-50"
+                            >
+                                <option value="" className="bg-zinc-900">None</option>
+                                {sourceColumns.filter((c) => !c.isKey).map((c) => (
+                                    <option key={c.name} value={c.name} className="bg-zinc-900">
+                                        {sourceName}.{c.name} ({c.type})
+                                    </option>
+                                ))}
+                                {conditioningColumn
+                                    && !sourceColumns.some((c) => c.name === conditioningColumn) && (
+                                    <option value={conditioningColumn} className="bg-zinc-900">
+                                        {sourceName}.{conditioningColumn}
+                                    </option>
+                                )}
+                            </select>
+                        </div>
+                    </div>
 
                     {/* No metadata */}
                     {joinKeys.length === 0 && constraints.length === 0 && (

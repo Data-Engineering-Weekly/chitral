@@ -15,10 +15,17 @@ app/
 ├── schemas/             ← Pydantic request/response validation
 ├── crud/                ← database operations + audit logging
 ├── api/                 ← HTTP route handlers (5 routers)
-└── connectors/          ← warehouse + synthesis abstractions
-    ├── base.py          ← ABCs: BaseConnector, BaseRelationshipInferrer, BaseSynthesizer
-    ├── snowflake/       ← Snowflake connector (client, profiler, sampler, synthesizer, inferrer)
-    └── sqlite/          ← SQLite connector (client, profiler, sampler)
+├── connectors/          ← warehouse + synthesis abstractions
+│   ├── base.py          ← ABCs: BaseConnector, BaseRelationshipInferrer,
+│   │                       BaseSynthesizer, ProfileProvider
+│   ├── snowflake/       ← Snowflake connector (client, profiler, sampler, inferrer)
+│   └── sqlite/          ← SQLite connector (client, profiler, sampler)
+└── generation/          ← profile-driven synthesis engine (DEFAULT)
+    ├── engine.py        ← ProfileSynthesizer (BaseSynthesizer impl)
+    ├── rng.py           ← deterministic seeded streams
+    ├── column_generators.py / keys.py / json_generators.py
+    ├── graph.py         ← topological sort + join resolution
+    └── quality.py       ← generated-vs-profile scoring
 ```
 
 Entry point: `run.py` → launches `uvicorn` on `0.0.0.0:8000`.
@@ -56,7 +63,7 @@ Data flows top-down. Each layer only imports from layers below it.
 |---|---|
 | `config.py` | `pydantic_settings.BaseSettings` → `settings` singleton. Database URL, CORS origins, app version. Loads from `.env`. |
 | `database.py` | SQLAlchemy engine + `SessionLocal`. `get_db()` is a FastAPI dependency (session-per-request). `init_db()` creates tables. `reset_db()` drops and recreates. |
-| `jobs.py` | Thread-safe in-memory `JobStore` for async synthesis jobs. `JobStatus` enum: PENDING → RUNNING → DONE/FAILED. TTL cleanup: ZIP bytes freed after 1h, metadata after 24h. |
+| `jobs.py` | Thread-safe in-memory `JobStore` for async synthesis jobs. `JobStatus` enum: PENDING → RUNNING → DONE/FAILED. TTL cleanup: artifact dirs removed after 1h, metadata after 24h. |
 
 ---
 
@@ -110,6 +117,7 @@ Five routers, all mounted under `/api`:
 | `relationships.py` | `/relationships` | `POST`, `GET` (list), `DELETE /{id}` |
 | `connectors.py` | `/connectors` | `POST /snowflake/test\|introspect\|infer-relationships\|import`, `POST /sqlite/test\|introspect\|import` |
 | `synthetic.py` | `/synthetic` | `POST /generate` (→ 202), `GET /jobs/{id}`, `GET /jobs/{id}/download` |
+| `datasources.py` | `/datasources` | Saved connections with a `role` — `source` (real data, profiled) or `sink` (synthetic data destination): CRUD + `POST /{id}/test\|introspect\|import` (credentials stored in the app DB, used server-side only — never returned by any API) |
 
 Additional endpoints in `main.py`:
 - `GET /health` — health check
@@ -138,9 +146,25 @@ class BaseSynthesizer(ABC):          # Synthetic data generation
     def __init__(datasets, relationships, profiles)
     def train(samples: list[TableSample]) -> None
     def generate(scale: float) -> SynthesisResult
+
+class ProfileProvider(ABC):          # Pluggable source of profiling statistics
+    def get_table_profiles(database, schema, table_names, column_types_map)
+    def get_relationship_profiles(database, schema, rel_specs)
 ```
 
-Shared data types also in `base.py`: `TableInfo`, `FieldInfo`, `InferredRelationship`, `SynthesisResult`, `ConnectorError`.
+**ProfileProvider** is the seam for external profiling systems: the
+generation engine consumes profiles only through this interface. The
+default `ConnectorProfileProvider` runs SynthLayer's aggregate SQL
+profilers (`BaseProfiler`); an organization with an existing profiling /
+metadata store can implement the ABC and return `TableProfile` /
+`RelationshipProfile` objects built from statistics it already has — no
+warehouse queries needed. `derive_generation_hints()` (in
+`snowflake/profiler.py`) fills pk_strategy/uniqueness on hand-built
+profiles.
+
+Shared data types also in `base.py`: `TableInfo`, `FieldInfo` (incl.
+`is_unique` for declared single-column UNIQUE), `InferredRelationship`,
+`SynthesisResult`, `ConnectorError`.
 
 `ConnectorError` has two tiers: `user_message` (safe for API response) and `technical_detail` (for server logs only).
 
@@ -155,7 +179,6 @@ Shared data types also in `base.py`: `TableInfo`, `FieldInfo`, `InferredRelation
 | `transformer.py` | `SnowflakeTransformer` | Stateless mapper: Snowflake types → SynthLayer canonical types. Infers dataset type from naming (`fct_` → fact, `dim_` → dimension). Positions datasets in a grid. |
 | `profiler.py` | `SnowflakeProfiler` | Aggregate SQL (COUNT, MIN, MAX, AVG, STDDEV, COUNT DISTINCT) against full tables. JSON schema discovery for VARIANT columns. **No row data leaves Snowflake.** |
 | `sampler.py` | `SnowflakeSampler` | `TABLESAMPLE SYSTEM` with `ORDER BY RANDOM()` fallback. Flattens JSON columns post-sample. Returns `TableSample` (in-memory DataFrame). |
-| `synthesizer.py` | `SDVSynthesizer` | `BaseSynthesizer` impl using SDV HMASynthesizer. See [Synthesis Pipeline](#synthesis-pipeline) below. |
 | `json_flattener.py` | (functions) | `discover_json_schema()` → profile JSON keys. `flatten_json_column()` → expand to virtual scalar columns. `reconstruct_json_column()` → reassemble after synthesis. |
 
 ---
@@ -174,60 +197,157 @@ Mirrors Snowflake connector with SQLite-compatible SQL. Returns the **same datac
 
 ## Synthesis Pipeline
 
-End-to-end flow orchestrated by `_run_synthesis_pipeline()` in `api/synthetic.py`:
+One engine: profile-driven generation. No sampling, no model training —
+values are sampled directly from enriched profile statistics. Linear
+scaling (millions of rows), bounded memory, deterministic via `seed`.
+
+Jobs authenticate with exactly one of `datasource_id` (a saved data
+source — credentials and database/schema resolved server-side) or inline
+`credentials`. An optional `sink_id` (a saved connection with the `sink`
+role) materializes the generated tables into that database after
+generation (`app/generation/sink.py`, progress step `writing`):
+same-named tables are replaced; a sink failure surfaces as a job warning
+while the download remains available. SQLite sinks are fully tested;
+Snowflake sinks use batched INSERTs (staged COPY is future work). Each job is capped at **3 tables** (deliberate, small
+selections; the UI enforces the same cap). Larger schemas run as
+multiple jobs — e.g. for the marketing playground: job 1
+`customers+campaigns+conversions` (fan-out + cross-table conditioning),
+job 2 `channels+campaigns+campaign_daily_spend` (ordering + composite
+key), job 3 `ads+ad_events` (discriminator). Excluding a referenced
+parent degrades gracefully: the engine warns and falls back to value
+generation for that FK.
+The `SynthesisRequest.engine` field (`Literal["profile"]`) is the seam
+for future engines; the history and capability comparison behind the
+single-engine decision is recorded in
+[`spec/sdv-deprecation.md`](../spec/sdv-deprecation.md).
+
+Flow orchestrated by `_run_synthesis_pipeline()` in `api/synthetic.py`:
 
 ```
-POST /api/synthetic/generate
+POST /api/synthetic/generate          {engine: "profile", seed?}
     │
     │  HTTP 202 (immediate)
     │
     ▼  ThreadPoolExecutor (max_workers=4)
     │
-    ├─ 1. Profile ──► Profiler.profile_tables()
-    │                  (aggregate stats, no row data transferred)
+    ├─ 1. Profile ──► ProfileProvider.get_table_profiles()
+    │                  (aggregate stats only: null/distinct counts,
+    │                   quantile sketches, string patterns, true rates,
+    │                   JSON schemas w/ type_mix, uniqueness hints)
     │
-    ├─ 2. Sample  ──► Sampler.sample_tables()
-    │                  (TABLESAMPLE / ORDER BY RANDOM)
+    ├─ 2. Filter  ──► relationships between selected tables only
     │
-    ├─ 3. Filter  ──► relationships between selected tables only
+    ├─ 3. Fan-out  ──► ProfileProvider.get_relationship_profiles()
+    │                   (children-per-parent quantiles, childless ratio)
+    │                   + get_conditioned_child_profiles() for
+    │                   relationships with a conditioning_column
     │
-    ├─ 4. Train   ──► SDVSynthesizer.train(samples)
-    │                  ├─ drop_unknown_references (SDV utility + manual fallback)
-    │                  ├─ cap high-cardinality categoricals → text
-    │                  ├─ HMASynthesizer.fit(data)
-    │                  └─ del samples; gc.collect()
+    ├─ 4. Generate ──► ProfileSynthesizer.generate_to_sink()
+    │                   topological order; per column:
+    │                   rng = sha256(seed, table, column, batch)
+    │                   PK/unique → collision-free by construction
+    │                   FK → fan-out-weighted parent key sampling
+    │                   JSON → structural tier (or LLM template pool
+    │                          for opted-in llm_json_columns)
+    │                   100k-row pyarrow batches → Parquet on disk
     │
-    ├─ 5. Generate ─► SDVSynthesizer.generate(scale)
-    │                  ├─ HMASynthesizer.sample()
-    │                  ├─ enforce constraint pairs (cross-table co-match)
-    │                  ├─ reconstruct JSON columns from virtual columns
-    │                  └─ evaluate_quality() → 0–100 score
-    │
-    └─ 6. Serialize ─► ZIP of CSVs → job_store.result
+    └─ 5. Score    ──► quality.evaluate(): generated vs profiled
+                        quantiles/TV-distance/null-rate/uniqueness
 ```
 
-Progress updates written to `JobStore` at each stage. Poll via `GET /api/synthetic/jobs/{id}`. Download via `GET /api/synthetic/jobs/{id}/download` (streams ZIP, frees memory).
+Progress updates written to `JobStore` at each stage. Poll via
+`GET /api/synthetic/jobs/{id}` (returns `engine` + effective `seed`).
+Download via `GET /api/synthetic/jobs/{id}/download?format=csv|parquet` —
+the ZIP is built batch-wise from disk-backed Parquet artifacts
+(`core/artifacts.py`) and supports repeat downloads until the 1h TTL.
 
-### SDVSynthesizer internals
+### ProfileSynthesizer internals (`app/generation/`)
 
-The synthesizer is the only component that depends on SDV. Key implementation details:
+- **Determinism**: every draw comes from `derive_rng(seed, *namespace)`
+  (SHA-256). Same seed → byte-identical output; batches are independent
+  streams, so generation order can't change results.
+- **Uniqueness by construction**: sequential PKs offset by global row
+  index; uuid PKs from 128 random bits; pattern PKs/unique strings get a
+  global-index suffix; unique floats/datetimes use a stratified
+  inverse-CDF grid. Never a seen-set (would break streaming batches).
+- **FK fan-out**: per-parent weights drawn once from the profiled fan-out
+  quantile sketch, profiled fraction of parents zeroed (childless), then
+  `searchsorted` sampling — preserves skew while guaranteeing integrity.
+- **JSON tiers**: fidelity stops at the TOP LEVEL — only depth-1 key
+  paths are generated to match the profile (presence rates, type
+  polymorphism via `type_mix` e.g. `{"string": .6, "number": .4}`, value
+  distributions). Nested paths keep their discovered key structure and
+  value type but carry random values; correspondingly, profilers skip
+  top-value and per-path stat queries for nested paths (cheaper scans).
+  `TemplateJsonGenerator` (opt-in via
+  `TableSynthesisConfig.llm_json_columns`) calls the LLM once for ~100
+  templates, then samples + mutates profiled top-level slots at scale
+  (nested template values kept verbatim) — LLM cost is O(1) per column.
+- **Constraint pairs**: `role="constraint"` columns are copied from the
+  exact parent row each FK sampled (`ForeignKeyGenerator.last_indices`),
+  guaranteeing cross-table co-match during generation, not post-hoc.
+- **Memory**: one 100k-row batch + retained parent join-column arrays —
+  independent of total row count. ~1M rows × 20 columns in seconds.
+- **Fidelity features** (all configured through the UI, persisted on the
+  model — `Dataset.synthesis_config` JSON column and
+  `Relationship.correlated_fanout`; additive SQLite migration via
+  `_ensure_additive_columns` in `core/database.py`):
+  - *Ordering rules* (`generation/constraints.py`): declared
+    `lower <= higher` column pairs enforced exactly per batch by swapping
+    out-of-order pairs (preserves the pair's union multiset);
+    independently re-verified by `quality.PairOrderCollector` (violation
+    ⇒ hard 0).
+  - *Composite unique keys* (`generation/composite.py`): per-member value
+    pools + an affine bijection `(a·g+b) mod prod(m_j)` over the global
+    row index → mixed-radix digits index the pools. Tuples are provably
+    distinct, statelessly, across batches. Member marginals flatten
+    toward their pools (numeric pools are quantile-spaced, so shape is
+    roughly kept); FK members sample deduped parent keys (integrity kept,
+    fan-out shape replaced). `quality.TupleUniqueCollector` hard-checks.
+  - *Correlated fan-out*: opted-in relationships (per-edge toggle) share
+    one per-parent uniform "hotness" vector (`derive_rng(seed, "fanout",
+    parent)`), each mapped through its own fan-out sketch — hot parents
+    are hot in every opted-in child table, rank-correlated, zero
+    profiling cost. Flag off ⇒ byte-identical to pre-feature output.
+  - *Conditional profiling* (discriminator column, ≤20 groups, rarer →
+    "__other__"): profilers collect per-group `GroupStats` (quantiles,
+    category freqs, null/true rates) for one configured column per table;
+    the engine draws one group id per row and every conditioned column
+    samples from its group's distribution — row-coherent cross-column
+    correlation. Largest 3 groups get per-group quality spot checks.
+  - *Cross-table conditioning* (HMA-style, per-relationship
+    `conditioning_column` naming a PARENT attribute): child columns are
+    profiled per parent-group over the child↔parent JOIN
+    (`profile_conditioned_children` → `ConditionedChildProfile`), and at
+    generation each child row INHERITS the group of the parent row its
+    FK sampled (`ForeignKeyGenerator.last_indices` →
+    `_ParentConditioningContext.derive_group_ids`; no rng draw) — e.g.
+    "customer"-stage parents get purchase-heavy, high-revenue
+    conversions. NULL-fk rows fall back to the base distribution; a
+    table's OWN discriminator takes precedence (conditioning skipped
+    with a warning). Parent columns read by row index (constraint
+    co-match, conditioning) are retained full-length with null masks and
+    FK indices are translated through `_retained_keep_idx`, keeping
+    parent-row alignment even when the join column has nulls.
+- **Known limitations**: correlations between columns NOT covered by a
+  discriminator/ordering/conditioning rule remain independent;
+  cross-table conditioning keys on ONE declared parent attribute (HMA
+  conditions on the parent's entire row jointly); composite keys across
+  tables and multi-discriminator conditioning are not modeled.
 
-- **Metadata building**: datasets are topologically sorted (Kahn's algorithm) so parent tables are registered before children. SynthLayer types are mapped to SDV sdtypes (`id`, `numerical`, `categorical`, `text`, `boolean`, `datetime`).
-- **FK alignment**: FK columns are updated to `sdtype='id'` to match parent PK. Constraints (e.g. `ScalarRange`) are skipped for FK columns since they'll be changed to `id` sdtype.
-- **Cardinality safety**: columns with >500 distinct values are classified as `text` instead of `categorical` to prevent RDT FrequencyEncoder overflow. A runtime check before `fit()` validates actual sample cardinality.
-- **JSON handling**: VARIANT columns with discovered schemas are expanded into virtual scalar columns for training, then reconstructed after synthesis.
-- **Constraint enforcement**: `column_pairs` with `role="constraint"` are enforced post-synthesis by overwriting child column values with the matching parent values via FK lookup.
-- **Privacy**: sample DataFrames are `del`'d immediately after `fit()`, followed by `gc.collect()`. Real data never persists beyond the training step.
+### Adding a synthesis engine
 
-### Swapping the synthesis engine
+`BaseSynthesizer` defines the interface; `ProfileSynthesizer` is the sole
+implementation. To add another (e.g. REaLTabFormer):
 
-`BaseSynthesizer` defines the interface. To add an alternative (e.g. REaLTabFormer):
+1. Create a module implementing `BaseSynthesizer`
+2. Widen `SynthesisRequest.engine` and branch in
+   `_run_synthesis_pipeline()` in `app/api/synthetic.py`
+3. The profiling and API layers remain unchanged
 
-1. Create `app/connectors/<engine>/synthesizer.py` implementing `BaseSynthesizer`
-2. Change the import in `app/api/synthetic.py` from `SDVSynthesizer` to the new class
-3. The profiling, sampling, and API layers remain unchanged
-
-The backward-compatibility alias `SnowflakeSynthesizer = SDVSynthesizer` exists in `synthesizer.py` for existing references.
+Shared graph utilities (`topological_sort`, `resolve_join_columns`) live
+in `app/generation/graph.py` so every engine orders tables and resolves
+join columns identically.
 
 ---
 
@@ -236,19 +356,31 @@ The backward-compatibility alias `SnowflakeSynthesizer = SDVSynthesizer` exists 
 ```
 tests/
 ├── test_inferrer.py              # sqlglot JOIN extraction + relationship inference
-└── synthetic/
-    ├── conftest.py               # Stubs entire sdv package tree with MagicMock
-    ├── test_synthesizer.py       # SDVSynthesizer: metadata, train, generate, constraints
-    ├── test_profiler.py          # SnowflakeProfiler
-    ├── test_sampler.py           # SnowflakeSampler
-    ├── test_sqlite_profiler.py   # SQLiteProfiler
-    ├── test_sqlite_sampler.py    # SQLiteSampler
-    ├── test_json_flattener.py    # JSON flatten/reconstruct round-trips
-    ├── test_synthetic_api.py     # /api/synthetic/* endpoints
-    └── test_jobs.py              # JobStore thread safety + TTL
+├── synthetic/
+│   ├── test_profiler.py          # SnowflakeProfiler (incl. quantile/pattern batches)
+│   ├── test_profile_enrichment.py# enrichment vs real SQLite (no mocks)
+│   ├── test_sampler.py           # SnowflakeSampler (few-shot JSON extraction)
+│   ├── test_sqlite_profiler.py   # SQLiteProfiler
+│   ├── test_sqlite_sampler.py    # SQLiteSampler
+│   ├── test_json_flattener.py    # JSON schema discovery
+│   ├── test_synthetic_api.py     # /api/synthetic/* endpoints
+│   └── test_jobs.py              # JobStore thread safety + TTL
+└── generation/                   # profile engine — REAL code, no mocks
+    ├── conftest.py               # profile fixtures + ORM stand-ins
+    ├── test_rng.py               # determinism, stream independence
+    ├── test_column_generators.py # statistical assertions on 100k samples
+    ├── test_keys.py              # PK uniqueness, FK integrity + fan-out shape
+    ├── test_json_generators.py   # structural tier + LLM template tier (stubbed LLM)
+    ├── test_engine.py            # e2e ProfileSynthesizer: determinism, constraints
+    ├── test_constraints.py       # ordering rules
+    ├── test_composite.py         # composite unique keys
+    ├── test_cross_table.py       # F5 parent-attribute conditioning
+    ├── test_artifacts.py         # Parquet streaming, download ZIPs, 1M-row smoke
+    └── test_tpch_golden.py       # @slow: real TPC-H (duckdb dbgen) golden e2e
 ```
 
-**SDV stubbing** (`conftest.py`): The real SDV package takes 20-60s to import. Tests stub the entire `sdv` module tree with `MagicMock` so imports resolve instantly. This means tests verify OUR code logic, not SDV internals.
+No mocking of heavy libraries is needed anywhere — the engine is pure
+numpy/pyarrow, so tests exercise real code with statistical tolerances.
 
 **Running tests**: always use `uv run pytest` from the `backend/` directory with the virtualenv activated. See `AGENTS.md` for exact commands.
 
@@ -266,7 +398,7 @@ tests/
 
 5. **Background jobs**: synthesis runs in a `ThreadPoolExecutor(4)`. ORM objects are eagerly loaded and detached via `make_transient()` before handoff to the background thread (which has no access to the request's database session).
 
-6. **Optional heavy dependencies**: SDV, snowflake-connector, pandas, and sqlglot are behind the `connectors` extra (`uv sync --extra connectors`). The core API runs without them.
+6. **Optional heavy dependencies**: snowflake-connector, pandas, numpy, pyarrow, and sqlglot are behind the `connectors` extra (`uv sync --extra connectors`). The core API runs without them.
 
 ---
 
@@ -275,7 +407,7 @@ tests/
 | Group | Packages |
 |---|---|
 | Core | `fastapi`, `uvicorn`, `sqlalchemy`, `pydantic`, `pydantic-settings`, `aiofiles`, `pyyaml` |
-| Connectors (optional) | `snowflake-connector-python`, `sqlglot==29.0.1`, `sdv>=1.12`, `pandas` |
-| Dev | `pytest`, `pytest-asyncio`, `httpx` |
+| Connectors (optional) | `snowflake-connector-python`, `sqlglot==29.0.1`, `pandas`, `openai`, `numpy>=1.26`, `pyarrow>=15` |
+| Dev | `pytest`, `pytest-asyncio`, `httpx`, `duckdb` (TPC-H golden fixture) |
 
 Python version: `>= 3.12`. Package manager: `uv`.

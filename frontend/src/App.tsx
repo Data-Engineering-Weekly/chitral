@@ -158,7 +158,7 @@ function Flow() {
   }, []);
 
   const handleRelationshipConfirm = React.useCallback(
-    async (connection: Connection, relationshipType: string, columnPairs: ColumnPair[]) => {
+    async (connection: Connection, relationshipType: string, columnPairs: ColumnPair[], correlatedFanout: boolean, conditioningColumn: string | null) => {
       const joinKey = columnPairs.find((cp) => cp.role === 'join_key');
       if (!joinKey) return;
 
@@ -176,6 +176,8 @@ function Flow() {
             sourceHandle,
             targetHandle,
             relationshipType,
+            correlatedFanout,
+            conditioningColumn,
             columnPairs: columnPairs.map((cp) => ({
               source_column: cp.sourceColumn,
               target_column: cp.targetColumn,
@@ -199,6 +201,8 @@ function Flow() {
         targetHandle,
         data: {
           relationshipType,
+          correlatedFanout,
+          conditioningColumn,
           columnPairs: columnPairs.map((cp) => ({
             source_column: cp.sourceColumn,
             target_column: cp.targetColumn,
@@ -377,6 +381,10 @@ function Flow() {
       <SynthesisPanel
         isOpen={isSynthesisPanelOpen}
         onClose={() => setIsSynthesisPanelOpen(false)}
+        onOpenConnectSource={() => {
+          setIsSynthesisPanelOpen(false);
+          setIsConnectorSidebarOpen(true);
+        }}
       />
 
       {/* Relationship Configuration Dialog */}

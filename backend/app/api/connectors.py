@@ -165,10 +165,13 @@ async def infer_snowflake_relationships(body: InferRelationshipsRequest) -> Infe
 # POST /api/connectors/snowflake/import
 # ---------------------------------------------------------------------------
 
-@router.post("/snowflake/import", response_model=ImportResponse)
-async def import_from_snowflake(
-    body: ImportRequest,
-    db: Session = Depends(get_db),
+def run_snowflake_import(
+    db: Session,
+    config: SnowflakeConfig,
+    selections,
+    infer_relationships: bool,
+    min_confidence: float,
+    lookback_days: int,
 ) -> ImportResponse:
     """
     Import selected Snowflake tables as SynthLayer Dataset nodes.
@@ -177,10 +180,11 @@ async def import_from_snowflake(
 
     Idempotency: if a dataset with the same name already exists, it is
     skipped and a warning is added to the response.
+
+    Shared by the credentials-based route and the saved-data-source route.
     """
-    config = _make_config(body.credentials)
     connector = SnowflakeConnector(config)
-    inferrer = SnowflakeRelationshipInferrer(config) if body.infer_relationships else None
+    inferrer = SnowflakeRelationshipInferrer(config) if infer_relationships else None
     transformer = SnowflakeTransformer()
 
     warnings: list[str] = []
@@ -189,7 +193,7 @@ async def import_from_snowflake(
 
     # 1. Fetch schema for all selected tables
     try:
-        for selector in body.selections:
+        for selector in selections:
             for table_name in selector.tables:
                 fields = connector.describe_table(
                     selector.database, selector.schema_name, table_name
@@ -211,14 +215,14 @@ async def import_from_snowflake(
     inferred_rels = []
     if inferrer and all_table_names:
         # Use the first selector's database/schema (all tables share the same for now)
-        first = body.selections[0]
+        first = selections[0]
         try:
             inferred_rels = inferrer.infer_relationships(
                 first.database,
                 first.schema_name,
                 all_table_names,
-                body.lookback_days,
-                body.min_confidence,
+                lookback_days,
+                min_confidence,
             )
         except ConnectorError as exc:
             warnings.append(f"Relationship inference skipped: {exc.user_message}")
@@ -293,6 +297,22 @@ async def import_from_snowflake(
     )
 
 
+@router.post("/snowflake/import", response_model=ImportResponse)
+async def import_from_snowflake(
+    body: ImportRequest,
+    db: Session = Depends(get_db),
+) -> ImportResponse:
+    """Import selected Snowflake tables (credentials in request body)."""
+    return run_snowflake_import(
+        db,
+        _make_config(body.credentials),
+        body.selections,
+        body.infer_relationships,
+        body.min_confidence,
+        body.lookback_days,
+    )
+
+
 # ===========================================================================
 # SQLite connector routes
 # ===========================================================================
@@ -361,16 +381,19 @@ async def introspect_sqlite(body: SQLiteIntrospectRequest) -> list[TableInfoSche
 # POST /api/connectors/sqlite/import
 # ---------------------------------------------------------------------------
 
-@router.post("/sqlite/import", response_model=ImportResponse)
-async def import_from_sqlite(
-    body: SQLiteImportRequest,
-    db: Session = Depends(get_db),
+def run_sqlite_import(
+    db: Session,
+    config: SQLiteConfig,
+    tables: list[str],
+    database: str,
+    schema_name: str,
 ) -> ImportResponse:
     """
     Import selected SQLite tables as SynthLayer Dataset nodes.
     Reuses SnowflakeTransformer since it only needs TableInfo + FieldInfo.
+
+    Shared by the credentials-based route and the saved-data-source route.
     """
-    config = _make_sqlite_config(body.credentials)
     connector = SQLiteConnector(config)
     transformer = SnowflakeTransformer()
 
@@ -378,12 +401,12 @@ async def import_from_sqlite(
     tables_with_fields = []
 
     try:
-        for table_name in body.tables:
-            fields = connector.describe_table(body.database, body.schema_name, table_name)
+        for table_name in tables:
+            fields = connector.describe_table(database, schema_name, table_name)
             table_info = TableInfo(
                 name=table_name,
-                schema=body.schema_name,
-                database=body.database,
+                schema=schema_name,
+                database=database,
             )
             tables_with_fields.append((table_info, fields))
     except ConnectorError as exc:
@@ -419,4 +442,19 @@ async def import_from_sqlite(
         relationships_created=0,
         dataset_ids=dataset_ids,
         warnings=warnings,
+    )
+
+
+@router.post("/sqlite/import", response_model=ImportResponse)
+async def import_from_sqlite(
+    body: SQLiteImportRequest,
+    db: Session = Depends(get_db),
+) -> ImportResponse:
+    """Import selected SQLite tables (credentials in request body)."""
+    return run_sqlite_import(
+        db,
+        _make_sqlite_config(body.credentials),
+        body.tables,
+        body.database,
+        body.schema_name,
     )

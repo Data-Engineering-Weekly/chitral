@@ -1,34 +1,25 @@
 """
-JSON Flattener — schema discovery, DataFrame flattening, and reconstruction
-for semi-structured (JSON/VARIANT) Snowflake columns.
+JSON schema discovery for semi-structured (JSON/VARIANT) Snowflake columns.
 
-Pipeline:
-    1. discover_json_schema():  aggregate LATERAL FLATTEN query against the full
-                                table to discover key paths, types, presence rates.
-    2. flatten_json_column():   replace a JSON column in a sampled DataFrame with
-                                virtual scalar columns (one per leaf key path).
-    3. reconstruct_json_column(): reassemble virtual columns back into a JSON column
-                                  after SDV synthesis.
+discover_json_schema() runs an aggregate LATERAL FLATTEN query against the
+full table to discover key paths, value types (including per-path type
+polymorphism), presence rates, and per-path value distributions. The
+resulting JsonColumnSchema drives the profile engine's structural and
+LLM-template JSON generators (app/generation/json_generators.py).
 
-Privacy guarantee: discover_json_schema() uses aggregate SQL only — GROUP BY
-key path with COUNT / COUNT DISTINCT. No individual JSON values leave Snowflake
-during profiling. Top-N values are aggregate frequencies.
+Privacy guarantee: aggregate SQL only — GROUP BY key path with COUNT /
+COUNT DISTINCT. No individual JSON values leave Snowflake during
+profiling. Top-N values are aggregate frequencies.
 """
 from __future__ import annotations
 
-import json
 import logging
-import math
 from dataclasses import dataclass, field
 from typing import Any
-
-import pandas as pd
 
 from app.connectors.base import ConnectorError
 
 logger = logging.getLogger(__name__)
-
-VIRTUAL_COL_SEPARATOR = "__"
 
 _DEFAULT_MAX_DEPTH = 3
 _DEFAULT_MIN_PRESENCE_RATE = 0.01
@@ -52,6 +43,16 @@ class JsonFieldInfo:
     top_values: list[str] = field(default_factory=list)
     top_freqs: list[float] = field(default_factory=list)
 
+    # Type polymorphism: occurrence share per canonical type, e.g.
+    # {"string": 0.6, "number": 0.4}. Real-world JSON columns mix types for
+    # the same key (see events.csv analysis); the structural generator
+    # reproduces that mix instead of collapsing to one type.
+    type_mix: dict[str, float] = field(default_factory=dict)
+
+    # Per-path value distributions (when cheap to collect)
+    numeric_quantiles: list[float] | None = None  # number-typed occurrences
+    avg_length: float | None = None               # string-typed occurrences
+
 
 @dataclass
 class JsonColumnSchema:
@@ -59,13 +60,6 @@ class JsonColumnSchema:
     column_name: str
     total_json_rows: int
     fields: list[JsonFieldInfo]
-
-    @property
-    def virtual_col_prefix(self) -> str:
-        return f"{self.column_name}{VIRTUAL_COL_SEPARATOR}"
-
-    def virtual_col_name(self, key_path: str) -> str:
-        return self.virtual_col_prefix + key_path.replace(".", VIRTUAL_COL_SEPARATOR)
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +160,9 @@ def discover_json_schema(
             existing = path_info[key_path]
             existing["occurrence_count"] += int(occ_count)
             existing["distinct_count"] = max(existing["distinct_count"], int(dist_count))
+            existing["type_counts"][vtype] = (
+                existing["type_counts"].get(vtype, 0) + int(occ_count)
+            )
             if existing["value_type"] != vtype:
                 existing["value_type"] = "mixed"
         else:
@@ -173,6 +170,7 @@ def discover_json_schema(
                 "value_type": vtype,
                 "occurrence_count": int(occ_count),
                 "distinct_count": int(dist_count),
+                "type_counts": {vtype: int(occ_count)},
             }
 
     # Step 3: filter by presence rate and cap at max_virtual_cols
@@ -186,16 +184,23 @@ def discover_json_schema(
     qualified.sort(key=lambda x: x[1]["presence_rate"], reverse=True)
     qualified = qualified[:max_virtual_cols]
 
-    # Step 4: fetch top-N values for low-cardinality key paths
+    # Step 4: fetch top-N values for low-cardinality TOP-LEVEL key paths.
+    # Nested paths get random values at generation time, so per-path value
+    # queries for them would be wasted warehouse scans.
     fields: list[JsonFieldInfo] = []
     for kp, info in qualified:
         top_values: list[str] = []
         top_freqs: list[float] = []
 
-        if info["distinct_count"] <= _LOW_CARDINALITY_THRESHOLD:
+        if _depth(kp) == 1 and info["distinct_count"] <= _LOW_CARDINALITY_THRESHOLD:
             top_values, top_freqs = _fetch_top_values(
                 conn, fqn, json_col, kp, info["occurrence_count"],
             )
+
+        occ = info["occurrence_count"]
+        type_mix = {
+            t: c / occ for t, c in info["type_counts"].items()
+        } if occ > 0 else {}
 
         fields.append(JsonFieldInfo(
             key_path=kp,
@@ -204,13 +209,76 @@ def discover_json_schema(
             distinct_count=info["distinct_count"],
             top_values=top_values,
             top_freqs=top_freqs,
+            type_mix=type_mix,
         ))
+
+    # Step 5: per-path value distributions for the structural generator
+    _collect_path_value_stats(conn, fqn, json_col, fields)
 
     return JsonColumnSchema(
         column_name=json_col,
         total_json_rows=total_json_rows,
         fields=fields,
     )
+
+
+# Per-path stat collection is capped to bound warehouse cost.
+_PATH_STATS_MIN_PRESENCE = 0.05
+_PATH_STATS_MAX_PATHS = 20
+_PATH_STATS_GRID = tuple(round(i * 0.1, 1) for i in range(11))  # 11 points
+
+
+def _collect_path_value_stats(
+    conn: Any,
+    fqn: str,
+    json_col: str,
+    fields: list[JsonFieldInfo],
+) -> None:
+    """One batched aggregate query: numeric quantiles for number-typed paths,
+    average string length for string-typed paths. TOP-LEVEL paths only —
+    nested paths are generated with random values, so profiled distributions
+    would be unused. Aggregate-only; failures leave the schema usable
+    without the extra stats."""
+    safe_col = f'"{json_col}"'
+    candidates = [
+        fi for fi in fields
+        if _depth(fi.key_path) == 1
+        and fi.presence_rate >= _PATH_STATS_MIN_PRESENCE
+        and ("number" in fi.type_mix or "string" in fi.type_mix)
+    ][:_PATH_STATS_MAX_PATHS]
+    if not candidates:
+        return
+
+    parts: list[str] = []
+    layout: list[tuple[JsonFieldInfo, str, int]] = []  # (field, kind, offset)
+    for fi in candidates:
+        path_expr = f"GET_PATH({safe_col}, '{fi.key_path}')"
+        if "number" in fi.type_mix and not fi.top_values:
+            layout.append((fi, "number", len(parts)))
+            parts.extend(
+                f"APPROX_PERCENTILE(TRY_CAST({path_expr}::VARCHAR AS FLOAT), {pct})"
+                for pct in _PATH_STATS_GRID
+            )
+        if "string" in fi.type_mix:
+            layout.append((fi, "string", len(parts)))
+            parts.append(f"AVG(LENGTH({path_expr}::VARCHAR))")
+    if not parts:
+        return
+
+    try:
+        cursor = conn.cursor()
+        cursor.execute(f"SELECT {', '.join(parts)} FROM {fqn}")  # noqa: S608
+        row = cursor.fetchall()[0]
+
+        for fi, kind, offset in layout:
+            if kind == "number":
+                qvals = row[offset: offset + len(_PATH_STATS_GRID)]
+                if all(q is not None for q in qvals):
+                    fi.numeric_quantiles = [float(q) for q in qvals]
+            elif row[offset] is not None:
+                fi.avg_length = float(row[offset])
+    except Exception:  # noqa: BLE001
+        logger.warning("Per-path JSON value stats failed for %s; continuing.", json_col)
 
 
 def _fetch_top_values(
@@ -248,152 +316,6 @@ def _fetch_top_values(
 # ---------------------------------------------------------------------------
 # DataFrame flattening
 # ---------------------------------------------------------------------------
-
-def flatten_json_column(df: pd.DataFrame, schema: JsonColumnSchema) -> pd.DataFrame:
-    """
-    Replace a JSON column with virtual scalar columns based on the discovered
-    schema. The original JSON column is dropped.
-
-    Handles both str (JSON text) and dict (already parsed) inputs.
-    """
-    col = schema.column_name
-    if col not in df.columns:
-        return df
-
-    df = df.copy()
-
-    parsed = df[col].apply(_safe_parse_json)
-    normalized = pd.json_normalize(parsed)
-
-    type_map = {fi.key_path: fi.value_type for fi in schema.fields}
-
-    for fi in schema.fields:
-        vcol = schema.virtual_col_name(fi.key_path)
-        if fi.key_path in normalized.columns:
-            df[vcol] = normalized[fi.key_path].values
-        else:
-            df[vcol] = pd.NA
-
-        df[vcol] = _cast_virtual_column(df[vcol], type_map.get(fi.key_path, "string"))
-
-    df = df.drop(columns=[col])
-    return df
-
-
-def _safe_parse_json(val: Any) -> dict:
-    """Parse a cell value into a dict, returning ``{}`` for any unparseable input."""
-    if _is_na(val):
-        return {}
-    if isinstance(val, dict):
-        return val
-    if isinstance(val, str):
-        try:
-            parsed = json.loads(val)
-            return parsed if isinstance(parsed, dict) else {}
-        except (json.JSONDecodeError, TypeError):
-            return {}
-    return {}
-
-
-def _cast_virtual_column(series: pd.Series, value_type: str) -> pd.Series:
-    """Cast a virtual column's Series to the appropriate pandas dtype."""
-    if value_type == "number":
-        return pd.to_numeric(series, errors="coerce")
-    if value_type == "boolean":
-        return series.map(_to_bool)
-    return series.astype(object).where(series.notna(), other=pd.NA)
-
-
-def _to_bool(val: Any) -> Any:
-    """Convert a scalar value to bool, returning ``pd.NA`` for missing values."""
-    if _is_na(val):
-        return pd.NA
-    if isinstance(val, bool):
-        return val
-    if isinstance(val, str):
-        return val.lower() in ("true", "1", "yes")
-    try:
-        return bool(val)
-    except (ValueError, TypeError):
-        return pd.NA
-
-
-# ---------------------------------------------------------------------------
-# Post-synthesis reconstruction
-# ---------------------------------------------------------------------------
-
-def reconstruct_json_column(df: pd.DataFrame, schema: JsonColumnSchema) -> pd.DataFrame:
-    """
-    Reassemble virtual columns back into a nested JSON column.
-    Virtual columns are dropped from the returned DataFrame.
-    """
-    df = df.copy()
-    prefix = schema.virtual_col_prefix
-    vcols = [c for c in df.columns if c.startswith(prefix)]
-
-    if not vcols:
-        df[schema.column_name] = None
-        return df
-
-    type_map = {fi.key_path: fi.value_type for fi in schema.fields}
-
-    def _row_to_json(row: pd.Series) -> str | None:
-        obj: dict[str, Any] = {}
-        for vcol in vcols:
-            val = row[vcol]
-            if _is_na(val):
-                continue
-
-            suffix = vcol[len(prefix):]
-            key_path = suffix.replace(VIRTUAL_COL_SEPARATOR, ".")
-            vtype = type_map.get(key_path, "string")
-            val = _coerce_for_json(val, vtype)
-            _set_nested(obj, key_path, val)
-
-        return json.dumps(obj) if obj else None
-
-    df[schema.column_name] = df.apply(_row_to_json, axis=1)
-    df = df.drop(columns=vcols)
-    return df
-
-
-def _coerce_for_json(val: Any, value_type: str) -> Any:
-    """Ensure values are JSON-serializable with correct types."""
-    if _is_na(val):
-        return None
-    if value_type == "number":
-        try:
-            f = float(val)
-            return int(f) if f.is_integer() and not (math.isinf(f) or math.isnan(f)) else f
-        except (ValueError, TypeError, OverflowError):
-            return str(val)
-    if value_type == "boolean":
-        if isinstance(val, bool):
-            return val
-        if isinstance(val, str):
-            return val.lower() in ("true", "1", "yes")
-        try:
-            return bool(val)
-        except (ValueError, TypeError):
-            return None
-    return str(val)
-
-
-def _is_na(val: Any) -> bool:
-    """Check whether *val* represents a missing value.
-
-    Handles ``None``, ``pd.NA``, ``np.nan``, and ``float('nan')``.
-    Returns ``False`` for non-scalar types (str, bytes, dict, list) so that
-    empty strings or empty containers are not mistaken for missing data.
-    """
-    if val is None or val is pd.NA:
-        return True
-    if isinstance(val, (str, bytes, dict, list)):
-        return False
-    try:
-        return bool(pd.isna(val))
-    except (ValueError, TypeError):
-        return False
 
 
 def _set_nested(obj: dict, dotted_path: str, value: Any) -> None:

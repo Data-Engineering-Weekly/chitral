@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     openai_max_concurrent: int = 5
     llm_batch_size: int = 50
     llm_include_few_shot: bool = True
+
+    # Disk-backed job artifacts (profile engine). None → tempdir.
+    artifact_dir: str | None = None
     
     model_config = SettingsConfigDict(
         env_file=".env",
