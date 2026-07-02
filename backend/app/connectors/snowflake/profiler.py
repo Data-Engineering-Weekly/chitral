@@ -31,6 +31,12 @@ from app.connectors.types import base_type as _base_type
 
 PERCENTILE_GRID: tuple[float, ...] = tuple(round(i * 0.05, 2) for i in range(21))
 
+# When referenced parent count is at or below this threshold, profilers
+# store the full sorted fan-out histogram (fanout_counts) in addition to
+# the quantile sketch. Generation uses empirical quantiles on that
+# histogram for exact skew at low cardinality.
+FANOUT_EXACT_THRESHOLD = 500
+
 
 # ---------------------------------------------------------------------------
 # Data classes
@@ -149,6 +155,7 @@ class RelationshipProfile:
     fanout_max: float
     fanout_avg: float
     fanout_quantiles: list[float] = field(default_factory=list)  # PERCENTILE_GRID
+    fanout_counts: list[float] = field(default_factory=list)  # sorted; when referenced_parents <= FANOUT_EXACT_THRESHOLD
     parents_with_children_ratio: float = 1.0  # distinct fk values / parent distinct count
 
 
@@ -1113,6 +1120,17 @@ class SnowflakeProfiler(BaseProfiler):
             float(q) for q in fanout_row[4:4 + len(PERCENTILE_GRID)]
             if q is not None
         ]
+
+        fanout_counts: list[float] = []
+        if 0 < referenced_parents <= FANOUT_EXACT_THRESHOLD:
+            count_rows = self._execute(
+                conn,
+                f"SELECT c FROM (SELECT COUNT(*) AS c FROM {child_fqn} "  # noqa: S608
+                f"WHERE {safe_fk} IS NOT NULL GROUP BY {safe_fk}) "
+                f"ORDER BY c",
+            )
+            fanout_counts = [float(r[0]) for r in count_rows]
+
         return RelationshipProfile(
             parent_table=parent_table,
             parent_column=parent_col,
@@ -1124,6 +1142,7 @@ class SnowflakeProfiler(BaseProfiler):
             fanout_max=float(fanout_row[2] or 0),
             fanout_avg=float(fanout_row[3] or 0),
             fanout_quantiles=quantiles if len(quantiles) == len(PERCENTILE_GRID) else [],
+            fanout_counts=fanout_counts,
             parents_with_children_ratio=(
                 min(referenced_parents / parent_distinct, 1.0)
                 if parent_distinct else 1.0

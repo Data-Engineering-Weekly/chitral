@@ -18,6 +18,7 @@ from typing import Any
 
 from app.connectors.base import BaseProfiler, ConnectorError
 from app.connectors.snowflake.profiler import (
+    FANOUT_EXACT_THRESHOLD,
     PATTERN_CLASSES,
     PERCENTILE_GRID,
     ColumnProfile,
@@ -1047,6 +1048,14 @@ class SQLiteProfiler(BaseProfiler):
             f'SELECT COUNT(DISTINCT "{parent_col}") FROM "{parent_table}"',
         )[0][0] or 0)
 
+        fanout_counts: list[float] = []
+        if 0 < referenced_parents <= FANOUT_EXACT_THRESHOLD:
+            count_rows = self._execute(
+                conn,
+                f'SELECT c FROM ({grouped}) ORDER BY c',
+            )
+            fanout_counts = [float(r[0]) for r in count_rows]
+
         return RelationshipProfile(
             parent_table=parent_table,
             parent_column=parent_col,
@@ -1058,6 +1067,7 @@ class SQLiteProfiler(BaseProfiler):
             fanout_max=float(agg[2] or 0),
             fanout_avg=float(agg[3] or 0),
             fanout_quantiles=quantiles,
+            fanout_counts=fanout_counts,
             parents_with_children_ratio=(
                 min(referenced_parents / parent_distinct, 1.0)
                 if parent_distinct else 1.0
