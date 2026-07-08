@@ -2,6 +2,8 @@ import { useState } from 'react';
 import {
     API_BASE,
     type ConnectorCredentials,
+    type MySQLCredentials,
+    type PostgresCredentials,
     type SnowflakeCredentials,
     type SQLiteCredentials,
     type SynthesisJob,
@@ -12,6 +14,8 @@ import {
 // Re-export for existing imports (types now live in src/types/api.ts)
 export type {
     ConnectorCredentials,
+    MySQLCredentials,
+    PostgresCredentials,
     SnowflakeCredentials,
     SQLiteCredentials,
     SynthesisJob,
@@ -221,6 +225,190 @@ export function useSQLiteIntrospect() {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ credentials: creds, tables, database, schema_name }),
+            });
+            if (!res.ok) {
+                const err = await res.json();
+                throw new Error(err.detail ?? `HTTP ${res.status}`);
+            }
+            return await res.json();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Import failed';
+            setError(msg);
+            return null;
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    return { testConnection, introspect, importTables, isLoading, error };
+}
+
+// ---------------------------------------------------------------------------
+// PostgreSQL hook
+// ---------------------------------------------------------------------------
+
+export function usePostgresIntrospect() {
+    const [isLoading, setIsLoading] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const testConnection = async (creds: PostgresCredentials): Promise<TestResult> => {
+        setIsLoading(true);
+        setError(null);
+        try {
+            const res = await fetch(`${API_BASE}/connectors/postgres/test`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(creds),
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return await res.json();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Connection test failed';
+            setError(msg);
+            return { success: false, message: msg, databases: null };
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const introspect = async (
+        creds: PostgresCredentials,
+        database: string,
+        schema_name: string,
+    ): Promise<TableInfo[]> => {
+        setIsLoading(true);
+        setError(null);
+        try {
+            const res = await fetch(`${API_BASE}/connectors/postgres/introspect`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ credentials: creds, database, schema_name }),
+            });
+            if (!res.ok) {
+                const err = await res.json();
+                throw new Error(err.detail ?? `HTTP ${res.status}`);
+            }
+            return await res.json();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Introspection failed';
+            setError(msg);
+            return [];
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const importTables = async (
+        creds: PostgresCredentials,
+        tables: string[],
+        database: string,
+        schema_name: string,
+    ): Promise<ImportResult | null> => {
+        setIsLoading(true);
+        setError(null);
+        try {
+            const res = await fetch(`${API_BASE}/connectors/postgres/import`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    credentials: creds,
+                    tables,
+                    database,
+                    schema_name,
+                    infer_relationships: true,
+                }),
+            });
+            if (!res.ok) {
+                const err = await res.json();
+                throw new Error(err.detail ?? `HTTP ${res.status}`);
+            }
+            return await res.json();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Import failed';
+            setError(msg);
+            return null;
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    return { testConnection, introspect, importTables, isLoading, error };
+}
+
+// ---------------------------------------------------------------------------
+// MySQL hook
+// ---------------------------------------------------------------------------
+
+export function useMySQLIntrospect() {
+    const [isLoading, setIsLoading] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const testConnection = async (creds: MySQLCredentials): Promise<TestResult> => {
+        setIsLoading(true);
+        setError(null);
+        try {
+            const res = await fetch(`${API_BASE}/connectors/mysql/test`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(creds),
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return await res.json();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Connection test failed';
+            setError(msg);
+            return { success: false, message: msg, databases: null };
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const introspect = async (
+        creds: MySQLCredentials,
+        database: string,
+        schema_name: string,
+    ): Promise<TableInfo[]> => {
+        setIsLoading(true);
+        setError(null);
+        try {
+            const res = await fetch(`${API_BASE}/connectors/mysql/introspect`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ credentials: creds, database, schema_name }),
+            });
+            if (!res.ok) {
+                const err = await res.json();
+                throw new Error(err.detail ?? `HTTP ${res.status}`);
+            }
+            return await res.json();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Introspection failed';
+            setError(msg);
+            return [];
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const importTables = async (
+        creds: MySQLCredentials,
+        tables: string[],
+        database: string,
+        schema_name: string,
+    ): Promise<ImportResult | null> => {
+        setIsLoading(true);
+        setError(null);
+        try {
+            const res = await fetch(`${API_BASE}/connectors/mysql/import`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    credentials: creds,
+                    tables,
+                    database,
+                    schema_name,
+                    infer_relationships: true,
+                }),
             });
             if (!res.ok) {
                 const err = await res.json();

@@ -15,16 +15,24 @@ from sqlalchemy.orm import Session
 
 from app.api.connectors import (
     _make_config,
+    _make_mysql_config,
+    _make_postgres_config,
     _make_sqlite_config,
+    run_mysql_import,
+    run_postgres_import,
     run_snowflake_import,
     run_sqlite_import,
 )
 from app.connectors.base import ConnectorError
+from app.connectors.mysql.client import MySQLConnector
+from app.connectors.postgres.client import PostgresConnector
 from app.connectors.snowflake.client import SnowflakeConnector
 from app.connectors.sqlite.client import SQLiteConnector
 from app.core.database import get_db
 from app.crud import crud
 from app.schemas.connector import (
+    MySQLCredentials,
+    PostgresCredentials,
     SnowflakeCredentials,
     SQLiteCredentials,
     TableInfoSchema,
@@ -68,10 +76,16 @@ def _get_source_or_404(db: Session, datasource_id: str):
     return source
 
 
-def build_credentials(source) -> SnowflakeCredentials | SQLiteCredentials:
+def build_credentials(
+    source,
+) -> SnowflakeCredentials | SQLiteCredentials | PostgresCredentials | MySQLCredentials:
     """Rebuild typed credentials from a stored source config (server-side)."""
     if source.connector_type == "sqlite":
         return SQLiteCredentials(**source.config)
+    if source.connector_type == "postgres":
+        return PostgresCredentials(**source.config)
+    if source.connector_type == "mysql":
+        return MySQLCredentials(**source.config)
     return SnowflakeCredentials(**source.config)
 
 
@@ -132,6 +146,20 @@ async def test_datasource(
                 success=True, message="Connected successfully",
                 tables=[t.name for t in tables],
             )
+        if source.connector_type == "postgres":
+            connector = PostgresConnector(_make_postgres_config(creds))
+            connector.test_connection()
+            return DataSourceTestResponse(
+                success=True, message="Connected successfully",
+                databases=connector.list_databases(),
+            )
+        if source.connector_type == "mysql":
+            connector = MySQLConnector(_make_mysql_config(creds))
+            connector.test_connection()
+            return DataSourceTestResponse(
+                success=True, message="Connected successfully",
+                databases=connector.list_databases(),
+            )
         connector = SnowflakeConnector(_make_config(creds))
         connector.test_connection()
         return DataSourceTestResponse(
@@ -155,11 +183,14 @@ async def introspect_datasource(
     """List tables using the source's stored database/schema."""
     source = _get_source_or_404(db, datasource_id)
     creds = build_credentials(source)
-    connector = (
-        SQLiteConnector(_make_sqlite_config(creds))
-        if source.connector_type == "sqlite"
-        else SnowflakeConnector(_make_config(creds))
-    )
+    if source.connector_type == "sqlite":
+        connector = SQLiteConnector(_make_sqlite_config(creds))
+    elif source.connector_type == "postgres":
+        connector = PostgresConnector(_make_postgres_config(creds))
+    elif source.connector_type == "mysql":
+        connector = MySQLConnector(_make_mysql_config(creds))
+    else:
+        connector = SnowflakeConnector(_make_config(creds))
     try:
         tables = connector.list_tables(source.database, source.schema_name)
     except ConnectorError as exc:
@@ -186,6 +217,18 @@ async def import_from_datasource(
         return run_sqlite_import(
             db, _make_sqlite_config(creds), body.tables,
             source.database, source.schema_name,
+        )
+    if source.connector_type == "postgres":
+        return run_postgres_import(
+            db, _make_postgres_config(creds), body.tables,
+            source.database, source.schema_name,
+            body.infer_relationships,
+        )
+    if source.connector_type == "mysql":
+        return run_mysql_import(
+            db, _make_mysql_config(creds), body.tables,
+            source.database, source.schema_name or source.database,
+            body.infer_relationships,
         )
     return run_snowflake_import(
         db, _make_config(creds),

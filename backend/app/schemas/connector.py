@@ -29,6 +29,31 @@ class SQLiteCredentials(BaseModel):
     schema_name: str = Field(default="main", description="Logical schema name (default: main)")
 
 
+class PostgresCredentials(BaseModel):
+    """PostgreSQL connection credentials — never persisted to disk or DB."""
+    connector_type: Literal["postgres"] = "postgres"
+    host: str
+    port: int = Field(default=5432, ge=1, le=65535)
+    user: str
+    password: str
+    database: str
+    sslmode: str = Field(
+        default="prefer",
+        description="PostgreSQL sslmode: disable, allow, prefer, require",
+    )
+
+
+class MySQLCredentials(BaseModel):
+    """MySQL connection credentials — never persisted to disk or DB."""
+    connector_type: Literal["mysql"] = "mysql"
+    host: str
+    port: int = Field(default=3306, ge=1, le=65535)
+    user: str
+    password: str
+    database: str
+    ssl: bool = False
+
+
 class TableSelector(BaseModel):
     """Selects a set of tables from one database.schema for import."""
     database: str
@@ -119,3 +144,72 @@ class SQLiteImportRequest(BaseModel):
     database: str = "main"
     schema_name: str = "main"
     tables: list[str]
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL-specific request schemas
+# ---------------------------------------------------------------------------
+
+class PostgresTestResponse(BaseModel):
+    success: bool
+    message: str
+    databases: list[str] | None = None
+
+
+class PostgresIntrospectRequest(BaseModel):
+    credentials: PostgresCredentials
+    database: str
+    schema_name: str = Field(default="public")
+
+
+class PostgresInferRelationshipsRequest(BaseModel):
+    credentials: PostgresCredentials
+    database: str
+    schema_name: str = Field(default="public")
+    table_names: list[str]
+    min_confidence: float = Field(default=0.1, ge=0.0, le=1.0)
+
+
+class PostgresImportRequest(BaseModel):
+    credentials: PostgresCredentials
+    database: str
+    schema_name: str = Field(default="public")
+    tables: list[str]
+    infer_relationships: bool = True
+    min_confidence: float = Field(default=0.1, ge=0.0, le=1.0)
+
+
+# ---------------------------------------------------------------------------
+# MySQL-specific request schemas
+# ---------------------------------------------------------------------------
+
+class MySQLTestResponse(BaseModel):
+    success: bool
+    message: str
+    databases: list[str] | None = None
+
+
+class MySQLIntrospectRequest(BaseModel):
+    credentials: MySQLCredentials
+    database: str
+    schema_name: str = Field(
+        default="",
+        description="MySQL schema name; defaults to database when empty",
+    )
+
+
+class MySQLInferRelationshipsRequest(BaseModel):
+    credentials: MySQLCredentials
+    database: str
+    schema_name: str = Field(default="")
+    table_names: list[str]
+    min_confidence: float = Field(default=0.1, ge=0.0, le=1.0)
+
+
+class MySQLImportRequest(BaseModel):
+    credentials: MySQLCredentials
+    database: str
+    schema_name: str = Field(default="")
+    tables: list[str]
+    infer_relationships: bool = True
+    min_confidence: float = Field(default=0.1, ge=0.0, le=1.0)

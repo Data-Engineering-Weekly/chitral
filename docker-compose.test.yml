@@ -1,0 +1,55 @@
+# Local databases for connector integration tests.
+#
+# Start:  docker compose -f docker-compose.test.yml up -d
+# Stop:   docker compose -f docker-compose.test.yml down
+# Logs:   docker compose -f docker-compose.test.yml logs -f postgres
+#
+# Then run Postgres integration tests:
+#   export TEST_POSTGRES_URL=postgresql://synthlayer:synthlayer@localhost:5433/synthlayer_test
+#   cd backend && uv run pytest tests/connectors/test_postgres_client.py -v -m integration
+#
+# Or use: make test-db-up && make test-postgres
+#
+# MySQL integration tests:
+#   export TEST_MYSQL_URL=mysql://synthlayer:synthlayer@localhost:3307/synthlayer_test
+#   cd backend && uv run pytest tests/connectors/test_mysql_client.py -v -m integration
+#
+# Or use: make test-mysql
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: synthlayer-test-postgres
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: synthlayer
+      POSTGRES_PASSWORD: synthlayer
+      POSTGRES_DB: synthlayer_test
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U synthlayer -d synthlayer_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+      start_period: 5s
+    tmpfs:
+      - /var/lib/postgresql/data
+
+  mysql:
+    image: mysql:8.0
+    container_name: synthlayer-test-mysql
+    ports:
+      - "3307:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_USER: synthlayer
+      MYSQL_PASSWORD: synthlayer
+      MYSQL_DATABASE: synthlayer_test
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+    tmpfs:
+      - /var/lib/mysql

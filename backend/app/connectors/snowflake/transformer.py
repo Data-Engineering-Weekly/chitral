@@ -77,21 +77,24 @@ def _infer_dataset_type(table_name: str) -> str:
     return "view"
 
 
-def _infer_cardinality(rel: InferredRelationship, pk_columns: set[str]) -> str:
+def _infer_cardinality(
+    rel: InferredRelationship,
+    pk_columns: set[tuple[str, str]],
+) -> str:
     """
-    Infer relationship cardinality from the join column names and PK hints.
+    Infer relationship cardinality from table-qualified primary key hints.
 
     Rules (conservative — avoids over-claiming one_to_one):
-    - If target_column is a known primary key → one_to_many (FK → PK)
-    - If source_column is a known primary key → one_to_many (flipped)
-    - If both are primary keys                → one_to_one (rare)
-    - Otherwise                               → many_to_many (safe fallback)
+    - If target_column is a PK on target_table → one_to_many (FK → PK)
+    - If source_column is a PK on source_table → one_to_many (flipped)
+    - If both sides are PKs on their respective tables → one_to_one (rare)
+    - Otherwise → many_to_many (safe fallback)
 
-    pk_columns: set of column names (upper-case) that are primary keys
-                across all tables being imported.
+    pk_columns: set of (TABLE_NAME, COLUMN_NAME) tuples (upper-case) marking
+                primary keys on specific imported tables.
     """
-    src_is_pk = rel.source_column.upper() in pk_columns
-    tgt_is_pk = rel.target_column.upper() in pk_columns
+    src_is_pk = (rel.source_table.upper(), rel.source_column.upper()) in pk_columns
+    tgt_is_pk = (rel.target_table.upper(), rel.target_column.upper()) in pk_columns
 
     if src_is_pk and tgt_is_pk:
         return "one_to_one"
@@ -140,7 +143,7 @@ class SnowflakeTransformer:
     @staticmethod
     def relationship_to_create(
         rel: InferredRelationship,
-        pk_columns: set[str],
+        pk_columns: set[tuple[str, str]],
     ) -> RelationshipCreate:
         """
         Convert an InferredRelationship into a RelationshipCreate schema.
@@ -176,17 +179,18 @@ class SnowflakeTransformer:
         Convert a full import payload into (DatasetCreate[], RelationshipCreate[]).
         Positions datasets in a simple grid (5 columns, 350×250 px spacing).
 
-        Collects all primary key column names across the import set so that
+        Collects table-qualified primary keys across the import set so that
         relationship_to_create can infer cardinality accurately.
         """
         datasets: list[DatasetCreate] = []
 
-        # Collect PK column names (upper-case) for cardinality inference
-        pk_columns: set[str] = set()
-        for _, fields in tables_with_fields:
+        # (TABLE, COLUMN) upper-case tuples — avoids same-named FK/PK collisions
+        pk_columns: set[tuple[str, str]] = set()
+        for table, fields in tables_with_fields:
+            table_key = table.name.upper()
             for f in fields:
                 if f.is_primary_key:
-                    pk_columns.add(f.name.upper())
+                    pk_columns.add((table_key, f.name.upper()))
 
         for idx, (table, fields) in enumerate(tables_with_fields):
             col = idx % 5

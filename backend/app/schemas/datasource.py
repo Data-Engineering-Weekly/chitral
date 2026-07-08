@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 
 class DataSourceCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    connector_type: Literal["snowflake", "sqlite"]
+    connector_type: Literal["snowflake", "sqlite", "postgres", "mysql"]
     config: dict
     database: str = "main"
     schema_name: str = "main"
@@ -25,14 +25,22 @@ class DataSourceCreate(BaseModel):
     def _validate_config(self):
         """Parse config through the matching credentials schema so a
         malformed source fails at save time, not at job time."""
-        from app.schemas.connector import SnowflakeCredentials, SQLiteCredentials
+        from app.schemas.connector import (
+            MySQLCredentials,
+            PostgresCredentials,
+            SnowflakeCredentials,
+            SQLiteCredentials,
+        )
 
         cfg = dict(self.config)
         cfg.setdefault("connector_type", self.connector_type)
-        if self.connector_type == "sqlite":
-            parsed = SQLiteCredentials(**cfg)
-        else:
-            parsed = SnowflakeCredentials(**cfg)
+        parsers = {
+            "sqlite": SQLiteCredentials,
+            "postgres": PostgresCredentials,
+            "mysql": MySQLCredentials,
+            "snowflake": SnowflakeCredentials,
+        }
+        parsed = parsers[self.connector_type](**cfg)
         self.config = parsed.model_dump()
         return self
 
