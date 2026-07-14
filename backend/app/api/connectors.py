@@ -458,3 +458,168 @@ async def import_from_sqlite(
         body.database,
         body.schema_name,
     )
+
+# ===========================================================================
+# Postgres connector routes
+# ===========================================================================
+
+from app.connectors.postgres.client import PostgresConfig, PostgresConnector
+from app.connectors.postgres.inferrer import PostgresRelationshipInferrer
+from app.connectors.postgres.transformer import PostgresTransformer
+from app.schemas.connector import (
+    PostgresCredentials,
+    PostgresTestResponse,
+    PostgresIntrospectRequest,
+    PostgresImportRequest,
+)
+
+
+def _make_postgres_config(creds: PostgresCredentials) -> PostgresConfig:
+    return PostgresConfig(
+        host=creds.host,
+        port=creds.port,
+        user=creds.user,
+        password=creds.password,
+        database=creds.database,
+        schema=creds.schema_name or "public",
+    )
+
+
+@router.post("/postgres/test", response_model=PostgresTestResponse)
+async def test_postgres_connection(credentials: PostgresCredentials) -> PostgresTestResponse:
+    """Verify Postgres credentials and return accessible databases."""
+    config = _make_postgres_config(credentials)
+    connector = PostgresConnector(config)
+    try:
+        connector.test_connection()
+        databases = connector.list_databases()
+        return PostgresTestResponse(
+            success=True,
+            message="Connected successfully",
+            databases=databases,
+        )
+    except ConnectorError as exc:
+        return PostgresTestResponse(success=False, message=exc.user_message)
+    except Exception as exc:
+        logger.error("Unexpected error during Postgres test: %s", exc, exc_info=True)
+        return PostgresTestResponse(success=False, message="An unexpected error occurred.")
+
+
+@router.post("/postgres/introspect", response_model=list[TableInfoSchema])
+async def introspect_postgres(body: PostgresIntrospectRequest) -> list[TableInfoSchema]:
+    """List all base tables in the given schema."""
+    config = _make_postgres_config(body.credentials)
+    connector = PostgresConnector(config)
+    try:
+        tables = connector.list_tables(body.database, body.schema_name)
+        return [
+            TableInfoSchema(
+                name=t.name,
+                schema_name=t.schema,
+                database=t.database,
+                row_count=t.row_count,
+                comment=t.comment,
+            )
+            for t in tables
+        ]
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+    except Exception as exc:
+        logger.error("Error during Postgres introspection: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Schema introspection failed.") from exc
+
+
+@router.post("/postgres/import", response_model=ImportResponse)
+async def import_from_postgres(
+    body: PostgresImportRequest,
+    db: Session = Depends(get_db),
+) -> ImportResponse:
+    """Import selected Postgres tables."""
+    config = _make_postgres_config(body.credentials)
+    connector = PostgresConnector(config)
+    inferrer = PostgresRelationshipInferrer(config) if body.infer_relationships else None
+    transformer = PostgresTransformer()
+
+    warnings: list[str] = []
+    tables_with_fields = []
+
+    try:
+        for table_name in body.tables:
+            fields = connector.describe_table(body.database, body.schema_name, table_name)
+            table_info = TableInfo(
+                name=table_name,
+                schema=body.schema_name,
+                database=body.database,
+            )
+            tables_with_fields.append((table_info, fields))
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+
+    inferred_rels = []
+    if inferrer:
+        try:
+            inferred_rels = inferrer.infer_relationships(
+                body.database,
+                body.schema_name,
+                body.tables,
+                body.lookback_days,
+                body.min_confidence,
+            )
+        except Exception as exc:
+            warnings.append(f"Relationship inference skipped: {exc}")
+
+    dataset_creates, rel_creates = transformer.transform_import(tables_with_fields, inferred_rels)
+
+    dataset_ids: list[str] = []
+    relationships_created = 0
+
+    try:
+        existing_names = {
+            ds.name for ds in crud.get_datasets(db, skip=0, limit=10_000)[0]
+        }
+        for ds_create in dataset_creates:
+            if ds_create.name in existing_names:
+                warnings.append(f"Dataset '{ds_create.name}' already exists — skipped.")
+                continue
+            created = crud.create_dataset(db, ds_create, autocommit=False)
+            dataset_ids.append(created.id)
+
+        all_datasets = crud.get_datasets(db, skip=0, limit=10_000)[0]
+        name_to_id = {ds.name.upper(): ds.id for ds in all_datasets}
+
+        for rel_create in rel_creates:
+            src_id = name_to_id.get(rel_create.source_id.upper())
+            tgt_id = name_to_id.get(rel_create.target_id.upper())
+            if not src_id or not tgt_id:
+                continue
+            resolved = RelationshipCreate(
+                sourceId=src_id,
+                targetId=tgt_id,
+                sourceHandle=rel_create.source_handle,
+                targetHandle=rel_create.target_handle,
+                relationshipType=rel_create.relationship_type,
+                confidence=rel_create.confidence,
+                is_inferred=rel_create.is_inferred,
+                connector_source=rel_create.connector_source,
+                source_column=rel_create.source_column,
+                target_column=rel_create.target_column,
+            )
+            crud.create_relationship(db, resolved, autocommit=False)
+            relationships_created += 1
+
+        db.commit()
+
+    except Exception as exc:
+        db.rollback()
+        logger.error("Postgres import failed, rolled back: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail="Import failed. All changes have been rolled back.",
+        ) from exc
+
+    return ImportResponse(
+        datasets_created=len(dataset_ids),
+        relationships_created=relationships_created,
+        dataset_ids=dataset_ids,
+        warnings=warnings,
+    )

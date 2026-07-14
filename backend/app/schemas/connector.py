@@ -119,3 +119,34 @@ class SQLiteImportRequest(BaseModel):
     database: str = "main"
     schema_name: str = "main"
     tables: list[str]
+
+    # ---------------------------------------------------------------------------
+# Postgres connector schemas
+# ---------------------------------------------------------------------------
+
+class PostgresCredentials(BaseModel):
+    host: str
+    port: int = 5432
+    user: str
+    password: str
+    database: str
+    schema_name: str | None = "public"
+
+class PostgresTestResponse(BaseModel):
+    success: bool
+    message: str
+    databases: list[str] | None = None
+
+class PostgresIntrospectRequest(BaseModel):
+    credentials: PostgresCredentials
+    database: str
+    schema_name: str = "public"
+
+class PostgresImportRequest(BaseModel):
+    credentials: PostgresCredentials
+    database: str
+    schema_name: str = "public"
+    tables: list[str]
+    infer_relationships: bool = True
+    min_confidence: float = 0.1
+    lookback_days: int = 30
