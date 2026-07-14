@@ -84,6 +84,37 @@ class TestForeignKeyGeneratorHotness:
         top_b = set(np.argsort(weights[1])[-30:])
         assert len(top_a & top_b) / 30 > 0.9
 
+    def test_shared_uniforms_with_fanout_counts(self):
+        """Exact histogram path + shared hotness → overlapping hot-parent sets."""
+        parents = np.arange(1, 101, dtype=np.int64)
+        uniforms = derive_rng(3, "fanout", "USERS").random(100)
+        counts_a = [1.0] * 90 + [10.0] * 9 + [200.0]
+        counts_b = [1.0] * 85 + [5.0] * 14 + [150.0]
+
+        def _counts_profile(child: str, counts: list[float]) -> RelationshipProfile:
+            return RelationshipProfile(
+                parent_table="users", parent_column="user_id",
+                child_table=child, child_column="user_id",
+                child_total_rows=10_000, child_null_fk_rate=0.0,
+                fanout_min=counts[0], fanout_max=counts[-1],
+                fanout_avg=float(np.mean(counts)),
+                fanout_quantiles=[1.0] * 20 + [counts[-1]],
+                fanout_counts=counts,
+            )
+
+        weights = []
+        for child, counts in (("orders", counts_a), ("reviews", counts_b)):
+            gen = ForeignKeyGenerator(
+                parents, _counts_profile(child, counts),
+                derive_rng(3, "fanout", "USERS", child.upper(), "USER_ID"),
+                hotness_uniforms=uniforms,
+            )
+            weights.append(np.diff(np.concatenate([[0.0], gen._cum])))
+
+        top_a = set(np.argsort(weights[0])[-10:])
+        top_b = set(np.argsort(weights[1])[-10:])
+        assert len(top_a & top_b) / 10 > 0.5
+
     def test_flag_off_byte_identical_to_legacy(self):
         """Without hotness_uniforms the generator must reproduce the exact
         pre-F3 draws (seed-stability for existing jobs)."""

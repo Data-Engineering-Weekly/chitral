@@ -12,6 +12,7 @@ from app.generation.keys import (
     PatternPkGenerator,
     SequentialPkGenerator,
     UuidPkGenerator,
+    _fanout_weights,
     build_pk_generator,
 )
 from app.generation.rng import derive_rng
@@ -113,6 +114,26 @@ class TestForeignKeys:
         counts = np.bincount(values)[1:]
         assert counts.max() > np.median(counts[counts > 0]) * 20
 
+    def test_fanout_skew_small_cardinality(self):
+        """Low parent count + exact histogram preserves heavy-tail skew."""
+        parent_keys = np.arange(1, 21, dtype=np.int64)
+        fanout_counts = [1.0] * 15 + [2.0] * 3 + [80.0]
+        gen = ForeignKeyGenerator(
+            parent_keys,
+            self._rel_profile(
+                fanout_counts=fanout_counts,
+                fanout_quantiles=[1.0] * 20 + [80.0],
+                parents_with_children_ratio=1.0,
+            ),
+            derive_rng(42, "fanout", "USERS", "ORDERS", "USER_ID"),
+        )
+        values = gen.generate(
+            100, rng=derive_rng(42, "col", "ORDERS", "USER_ID", 0),
+        )
+        counts = np.bincount(values, minlength=21)[1:]
+        top_share = counts.max() / len(values)
+        assert top_share >= 0.60
+
     def test_uniform_fallback_without_rel_profile(self):
         parent_keys = np.arange(1, 101, dtype=np.int64)
         gen = ForeignKeyGenerator(parent_keys, None, derive_rng(1, "fanout"))
@@ -126,3 +147,41 @@ class TestForeignKeys:
         gen = ForeignKeyGenerator(parent_keys, None, derive_rng(1, "fanout"))
         values = gen.generate(1000, rng=derive_rng(1, "fk", 0))
         np.testing.assert_array_equal(parent_keys[gen.last_indices], values)
+
+
+class TestFanoutWeights:
+
+    def test_empty_profile_returns_uniform(self):
+        uniforms = np.array([0.1, 0.5, 0.9])
+        np.testing.assert_array_equal(
+            _fanout_weights(None, uniforms), np.ones(3),
+        )
+
+    def test_quantiles_only_uses_interp(self):
+        rp = RelationshipProfile(
+            parent_table="u", parent_column="id",
+            child_table="o", child_column="uid",
+            child_total_rows=100, child_null_fk_rate=0.0,
+            fanout_min=1.0, fanout_max=10.0, fanout_avg=5.0,
+            fanout_quantiles=linear_quantiles(1.0, 10.0),
+        )
+        uniforms = np.array([0.0, 0.5, 1.0])
+        weights = _fanout_weights(rp, uniforms)
+        assert weights[0] == pytest.approx(1.0)
+        assert weights[-1] == pytest.approx(10.0)
+
+    def test_counts_use_empirical_quantile(self):
+        rp = RelationshipProfile(
+            parent_table="u", parent_column="id",
+            child_table="o", child_column="uid",
+            child_total_rows=100, child_null_fk_rate=0.0,
+            fanout_min=1.0, fanout_max=80.0, fanout_avg=5.0,
+            fanout_counts=[1.0] * 15 + [2.0] * 3 + [80.0],
+        )
+        # Rank-based: highest uniform among many parents → tail weight
+        rng = derive_rng(7, "fanout")
+        uniforms = rng.random(20)
+        weights = _fanout_weights(rp, uniforms)
+        top_idx = int(np.argmax(uniforms))
+        assert weights[top_idx] > 10.0
+        assert weights[top_idx] > weights.min()

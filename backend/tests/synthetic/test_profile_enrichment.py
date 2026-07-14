@@ -228,6 +228,8 @@ class TestRelationshipProfiling:
         assert rp.fanout_min >= 1.0
         assert len(rp.fanout_quantiles) == len(PERCENTILE_GRID)
         assert rp.fanout_quantiles[-1] == 50.0
+        assert len(rp.fanout_counts) == 100  # users 1–100 have orders
+        assert rp.fanout_counts[-1] == 50.0
         # half of users have no orders
         assert rp.parents_with_children_ratio == pytest.approx(0.5)
         assert rp.child_null_fk_rate == 0.0

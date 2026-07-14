@@ -4,10 +4,11 @@ PK generators are unique BY CONSTRUCTION — never by tracking seen values,
 which would break independent (parallelizable) batches.
 
 ForeignKeyGenerator reproduces the profiled fan-out *shape*: per-parent
-weights are drawn once from the fan-out quantile sketch, a profiled
-fraction of parents is made childless, and children then sample parents
-proportionally to weight. Referential integrity is guaranteed because
-children only ever sample from generated parent keys.
+weights are drawn once from the fan-out quantile sketch (or the exact
+fan-out histogram when available), a profiled fraction of parents is made
+childless, and children then sample parents proportionally to weight.
+Referential integrity is guaranteed because children only ever sample
+from generated parent keys.
 """
 from __future__ import annotations
 
@@ -93,6 +94,31 @@ def build_pk_generator(profile: "ColumnProfile") -> ColumnGenerator:
 # Foreign keys
 # ---------------------------------------------------------------------------
 
+def _fanout_weights(
+    rel_profile: "RelationshipProfile | None",
+    uniforms: np.ndarray,
+) -> np.ndarray:
+    """Map per-parent uniform draws to fan-out weights."""
+    n = len(uniforms)
+    if rel_profile is None:
+        return np.ones(n, dtype=np.float64)
+    if rel_profile.fanout_counts:
+        counts = np.asarray(rel_profile.fanout_counts, dtype=np.float64)
+        # Rank-based quantile levels: with few synthetic parents, raw
+        # uniforms rarely reach the tail of the empirical histogram.
+        # Assign each parent the count at its rank quantile so the heaviest
+        # real fan-out value maps to the highest-uniform parent.
+        ranks = np.argsort(np.argsort(uniforms))
+        q_levels = (ranks + 0.5) / n
+        return np.quantile(counts, q_levels, method="linear")
+    if rel_profile.fanout_quantiles:
+        return np.interp(
+            uniforms, _GRID,
+            np.asarray(rel_profile.fanout_quantiles, dtype=np.float64),
+        )
+    return np.ones(n, dtype=np.float64)
+
+
 class ForeignKeyGenerator(ColumnGenerator):
     """Sample parent keys honoring the profiled fan-out distribution.
 
@@ -121,15 +147,14 @@ class ForeignKeyGenerator(ColumnGenerator):
             self._cum = np.array([1.0])
             return
 
-        if rel_profile is not None and rel_profile.fanout_quantiles:
+        if rel_profile is not None and (
+            rel_profile.fanout_counts or rel_profile.fanout_quantiles
+        ):
             uniforms = (
                 hotness_uniforms if hotness_uniforms is not None
                 else fanout_rng.random(n_parents)
             )
-            weights = np.interp(
-                uniforms, _GRID,
-                np.asarray(rel_profile.fanout_quantiles, dtype=np.float64),
-            )
+            weights = _fanout_weights(rel_profile, uniforms)
             childless = 1.0 - rel_profile.parents_with_children_ratio
             if childless > 0:
                 n_childless = int(round(childless * n_parents))

@@ -238,7 +238,8 @@ POST /api/synthetic/generate          {engine: "profile", seed?}
     ├─ 2. Filter  ──► relationships between selected tables only
     │
     ├─ 3. Fan-out  ──► ProfileProvider.get_relationship_profiles()
-    │                   (children-per-parent quantiles, childless ratio)
+    │                   (children-per-parent quantiles + exact histogram
+    │                   when referenced parents ≤500, childless ratio)
     │                   + get_conditioned_child_profiles() for
     │                   relationships with a conditioning_column
     │
@@ -271,8 +272,16 @@ the ZIP is built batch-wise from disk-backed Parquet artifacts
   global-index suffix; unique floats/datetimes use a stratified
   inverse-CDF grid. Never a seen-set (would break streaming batches).
 - **FK fan-out**: per-parent weights drawn once from the profiled fan-out
-  quantile sketch, profiled fraction of parents zeroed (childless), then
+  distribution — the exact sorted histogram (`fanout_counts`) when
+  referenced parent count ≤ `FANOUT_EXACT_THRESHOLD` (500), otherwise
+  the 21-point quantile sketch (`fanout_quantiles`). For the exact
+  histogram, weights use rank-based empirical quantiles (each parent's
+  uniform rank maps to the corresponding point in the sorted count
+  array). A profiled fraction of parents is zeroed (childless), then
   `searchsorted` sampling — preserves skew while guaranteeing integrity.
+  Future Postgres (and other) profilers should populate `fanout_counts`
+  in `_profile_one_relationship` under the same threshold so generation
+  needs no connector-specific logic.
 - **JSON tiers**: fidelity stops at the TOP LEVEL — only depth-1 key
   paths are generated to match the profile (presence rates, type
   polymorphism via `type_mix` e.g. `{"string": .6, "number": .4}`, value
@@ -306,9 +315,10 @@ the ZIP is built batch-wise from disk-backed Parquet artifacts
     fan-out shape replaced). `quality.TupleUniqueCollector` hard-checks.
   - *Correlated fan-out*: opted-in relationships (per-edge toggle) share
     one per-parent uniform "hotness" vector (`derive_rng(seed, "fanout",
-    parent)`), each mapped through its own fan-out sketch — hot parents
-    are hot in every opted-in child table, rank-correlated, zero
-    profiling cost. Flag off ⇒ byte-identical to pre-feature output.
+    parent)`), each mapped through its own fan-out distribution (exact
+    histogram or quantile sketch) — hot parents are hot in every opted-in
+    child table, rank-correlated, zero profiling cost. Flag off ⇒
+    byte-identical to pre-feature output.
   - *Conditional profiling* (discriminator column, ≤20 groups, rarer →
     "__other__"): profilers collect per-group `GroupStats` (quantiles,
     category freqs, null/true rates) for one configured column per table;
