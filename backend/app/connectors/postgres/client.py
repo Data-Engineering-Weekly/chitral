@@ -310,3 +310,4 @@ class PostgresConnector(BaseConnector):
             (schema, table, schema, table),
         )
         return {row[0] for row in rows}
+
