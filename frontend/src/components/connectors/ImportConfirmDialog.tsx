@@ -1,5 +1,6 @@
 import { Loader2 } from 'lucide-react';
 import type { TableInfo } from '../../hooks/useSnowflakeIntrospect';
+import type { ConnectorType } from '../../types/api';
 
 interface ImportConfirmDialogProps {
     isOpen: boolean;
@@ -10,8 +11,34 @@ interface ImportConfirmDialogProps {
     isLoading: boolean;
     onConfirm: () => void;
     onCancel: () => void;
-    connectorType?: 'snowflake' | 'sqlite';
+    connectorType?: ConnectorType;
 }
+
+const INFO_NOTE: Record<ConnectorType, { className: string; text: string }> = {
+    snowflake: {
+        className: 'bg-blue-500/10 border border-blue-500/20 text-blue-300',
+        text: 'Relationships will be inferred from the last 30 days of query history (JOIN patterns).',
+    },
+    sqlite: {
+        className: 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-300',
+        text: 'Tables will be imported from the local SQLite database. Column types are inferred from schema metadata.',
+    },
+    postgres: {
+        className: 'bg-sky-500/10 border border-sky-500/20 text-sky-300',
+        text: 'Relationships will be inferred from declared foreign key constraints in PostgreSQL.',
+    },
+    mysql: {
+        className: 'bg-orange-500/10 border border-orange-500/20 text-orange-300',
+        text: 'Relationships will be inferred from declared foreign key constraints in MySQL.',
+    },
+};
+
+const CONFIRM_BUTTON: Record<ConnectorType, string> = {
+    snowflake: 'bg-blue-600 hover:bg-blue-500',
+    sqlite: 'bg-emerald-600 hover:bg-emerald-500',
+    postgres: 'bg-sky-600 hover:bg-sky-500',
+    mysql: 'bg-orange-600 hover:bg-orange-500',
+};
 
 export function ImportConfirmDialog({
     isOpen,
@@ -27,7 +54,7 @@ export function ImportConfirmDialog({
     if (!isOpen) return null;
 
     const selected = tables.filter(t => selectedTables.has(t.name));
-    const isSQLite = connectorType === 'sqlite';
+    const note = INFO_NOTE[connectorType];
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -40,7 +67,6 @@ export function ImportConfirmDialog({
                     </p>
                 </div>
 
-                {/* Table list */}
                 <div className="rounded-lg border border-zinc-800 divide-y divide-zinc-800 max-h-48 overflow-y-auto">
                     {selected.map(table => (
                         <div key={table.name} className="flex items-center justify-between px-3 py-2">
@@ -50,14 +76,10 @@ export function ImportConfirmDialog({
                     ))}
                 </div>
 
-                {/* Info note */}
-                <div className={`p-3 rounded-lg text-xs ${isSQLite ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-300' : 'bg-blue-500/10 border border-blue-500/20 text-blue-300'}`}>
-                    {isSQLite
-                        ? 'Tables will be imported from the local SQLite database. Column types are inferred from schema metadata.'
-                        : 'Relationships will be inferred from the last 30 days of query history (JOIN patterns).'}
+                <div className={`p-3 rounded-lg text-xs ${note.className}`}>
+                    {note.text}
                 </div>
 
-                {/* Buttons */}
                 <div className="flex gap-3 pt-1">
                     <button
                         onClick={onCancel}
@@ -69,7 +91,7 @@ export function ImportConfirmDialog({
                     <button
                         onClick={onConfirm}
                         disabled={isLoading || selected.length === 0}
-                        className={`flex-1 py-2.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-medium transition-colors flex items-center justify-center gap-2 ${isSQLite ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-blue-600 hover:bg-blue-500'}`}
+                        className={`flex-1 py-2.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-medium transition-colors flex items-center justify-center gap-2 ${CONFIRM_BUTTON[connectorType]}`}
                     >
                         {isLoading ? <Loader2 size={14} className="animate-spin" /> : null}
                         Import to Canvas

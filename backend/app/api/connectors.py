@@ -18,10 +18,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.connectors.base import ConnectorError, TableInfo
+from app.connectors.mysql.client import MySQLConfig, MySQLConnector
+from app.connectors.mysql.inferrer import MySQLRelationshipInferrer
+from app.connectors.postgres.client import PostgresConfig, PostgresConnector
+from app.connectors.postgres.inferrer import PostgresRelationshipInferrer
 from app.connectors.snowflake.client import SnowflakeConfig, SnowflakeConnector
 from app.connectors.snowflake.inferrer import SnowflakeRelationshipInferrer
 from app.connectors.snowflake.transformer import SnowflakeTransformer
 from app.connectors.sqlite.client import SQLiteConfig, SQLiteConnector
+from app.api.import_helpers import create_import_relationship_if_new
 from app.core.database import get_db
 from app.crud import crud
 from app.schemas import DatasetCreate, RelationshipCreate
@@ -32,6 +37,16 @@ from app.schemas.connector import (
     InferRelationshipsResponse,
     InferredRelationshipSchema,
     IntrospectRequest,
+    MySQLCredentials,
+    MySQLImportRequest,
+    MySQLInferRelationshipsRequest,
+    MySQLIntrospectRequest,
+    MySQLTestResponse,
+    PostgresCredentials,
+    PostgresImportRequest,
+    PostgresInferRelationshipsRequest,
+    PostgresIntrospectRequest,
+    PostgresTestResponse,
     SQLiteCredentials,
     SQLiteImportRequest,
     SQLiteIntrospectRequest,
@@ -278,8 +293,16 @@ def run_snowflake_import(
                 source_column=rel_create.source_column,
                 target_column=rel_create.target_column,
             )
-            crud.create_relationship(db, resolved, autocommit=False)
-            relationships_created += 1
+            if create_import_relationship_if_new(
+                db,
+                source_id=src_id,
+                target_id=tgt_id,
+                source_label=rel_create.source_id,
+                target_label=rel_create.target_id,
+                resolved=resolved,
+                warnings=warnings,
+            ):
+                relationships_created += 1
 
         # Single commit for the entire import — truly atomic (Phase E)
         db.commit()
@@ -459,20 +482,10 @@ async def import_from_sqlite(
         body.schema_name,
     )
 
-# ===========================================================================
-# Postgres connector routes
-# ===========================================================================
 
-from app.connectors.postgres.client import PostgresConfig, PostgresConnector
-from app.connectors.postgres.inferrer import PostgresRelationshipInferrer
-from app.connectors.postgres.transformer import PostgresTransformer
-from app.schemas.connector import (
-    PostgresCredentials,
-    PostgresTestResponse,
-    PostgresIntrospectRequest,
-    PostgresImportRequest,
-)
-
+# ===========================================================================
+# PostgreSQL connector routes
+# ===========================================================================
 
 def _make_postgres_config(creds: PostgresCredentials) -> PostgresConfig:
     return PostgresConfig(
@@ -481,13 +494,15 @@ def _make_postgres_config(creds: PostgresCredentials) -> PostgresConfig:
         user=creds.user,
         password=creds.password,
         database=creds.database,
-        schema=creds.schema_name or "public",
+        sslmode=creds.sslmode,
     )
 
 
 @router.post("/postgres/test", response_model=PostgresTestResponse)
-async def test_postgres_connection(credentials: PostgresCredentials) -> PostgresTestResponse:
-    """Verify Postgres credentials and return accessible databases."""
+async def test_postgres_connection(
+    credentials: PostgresCredentials,
+) -> PostgresTestResponse:
+    """Verify PostgreSQL credentials and return accessible databases."""
     config = _make_postgres_config(credentials)
     connector = PostgresConnector(config)
     try:
@@ -507,7 +522,7 @@ async def test_postgres_connection(credentials: PostgresCredentials) -> Postgres
 
 @router.post("/postgres/introspect", response_model=list[TableInfoSchema])
 async def introspect_postgres(body: PostgresIntrospectRequest) -> list[TableInfoSchema]:
-    """List all base tables in the given schema."""
+    """List all base tables in the given database.schema."""
     config = _make_postgres_config(body.credentials)
     connector = PostgresConnector(config)
     try:
@@ -529,46 +544,91 @@ async def introspect_postgres(body: PostgresIntrospectRequest) -> list[TableInfo
         raise HTTPException(status_code=500, detail="Schema introspection failed.") from exc
 
 
-@router.post("/postgres/import", response_model=ImportResponse)
-async def import_from_postgres(
-    body: PostgresImportRequest,
-    db: Session = Depends(get_db),
-) -> ImportResponse:
-    """Import selected Postgres tables."""
+@router.post("/postgres/infer-relationships", response_model=InferRelationshipsResponse)
+async def infer_postgres_relationships(
+    body: PostgresInferRelationshipsRequest,
+) -> InferRelationshipsResponse:
+    """Preview FK-inferred relationships from information_schema."""
     config = _make_postgres_config(body.credentials)
+    inferrer = PostgresRelationshipInferrer(config)
+    try:
+        relationships = inferrer.infer_relationships(
+            body.database,
+            body.schema_name,
+            body.table_names,
+            min_confidence=body.min_confidence,
+        )
+        return InferRelationshipsResponse(
+            relationships=[
+                InferredRelationshipSchema(
+                    source_table=r.source_table,
+                    source_column=r.source_column,
+                    target_table=r.target_table,
+                    target_column=r.target_column,
+                    confidence=r.confidence,
+                    sample_query_count=r.sample_query_count,
+                )
+                for r in relationships
+            ],
+            queries_analysed=0,
+            lookback_days=0,
+        )
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+    except Exception as exc:
+        logger.error("Error during Postgres relationship inference: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Relationship inference failed.") from exc
+
+
+def run_postgres_import(
+    db: Session,
+    config: PostgresConfig,
+    tables: list[str],
+    database: str,
+    schema_name: str,
+    infer_relationships: bool = True,
+    min_confidence: float = 0.1,
+) -> ImportResponse:
+    """Import selected PostgreSQL tables as SynthLayer Dataset nodes."""
     connector = PostgresConnector(config)
-    inferrer = PostgresRelationshipInferrer(config) if body.infer_relationships else None
-    transformer = PostgresTransformer()
+    inferrer = PostgresRelationshipInferrer(config) if infer_relationships else None
+    transformer = SnowflakeTransformer()
 
     warnings: list[str] = []
-    tables_with_fields = []
+    tables_with_fields: list[tuple[TableInfo, list]] = []
 
     try:
-        for table_name in body.tables:
-            fields = connector.describe_table(body.database, body.schema_name, table_name)
-            table_info = TableInfo(
-                name=table_name,
-                schema=body.schema_name,
-                database=body.database,
-            )
-            tables_with_fields.append((table_info, fields))
+        for table_name in tables:
+            fields = connector.describe_table(database, schema_name, table_name)
+            tables_with_fields.append((
+                TableInfo(
+                    name=table_name,
+                    schema=schema_name,
+                    database=database,
+                ),
+                fields,
+            ))
     except ConnectorError as exc:
         raise HTTPException(status_code=400, detail=exc.user_message) from exc
 
     inferred_rels = []
-    if inferrer:
+    if inferrer and tables:
         try:
             inferred_rels = inferrer.infer_relationships(
-                body.database,
-                body.schema_name,
-                body.tables,
-                body.lookback_days,
-                body.min_confidence,
+                database, schema_name, tables, min_confidence=min_confidence,
             )
+        except ConnectorError as exc:
+            warnings.append(f"Relationship inference skipped: {exc.user_message}")
         except Exception as exc:
             warnings.append(f"Relationship inference skipped: {exc}")
 
-    dataset_creates, rel_creates = transformer.transform_import(tables_with_fields, inferred_rels)
+    dataset_creates, rel_creates = transformer.transform_import(
+        tables_with_fields, inferred_rels,
+    )
+    rel_creates = [
+        rc.model_copy(update={"connector_source": "postgres"})
+        for rc in rel_creates
+    ]
 
     dataset_ids: list[str] = []
     relationships_created = 0
@@ -577,6 +637,7 @@ async def import_from_postgres(
         existing_names = {
             ds.name for ds in crud.get_datasets(db, skip=0, limit=10_000)[0]
         }
+
         for ds_create in dataset_creates:
             if ds_create.name in existing_names:
                 warnings.append(f"Dataset '{ds_create.name}' already exists — skipped.")
@@ -591,6 +652,10 @@ async def import_from_postgres(
             src_id = name_to_id.get(rel_create.source_id.upper())
             tgt_id = name_to_id.get(rel_create.target_id.upper())
             if not src_id or not tgt_id:
+                warnings.append(
+                    f"Relationship {rel_create.source_id} → {rel_create.target_id} "
+                    "skipped: one or both datasets not found after import."
+                )
                 continue
             resolved = RelationshipCreate(
                 sourceId=src_id,
@@ -604,8 +669,16 @@ async def import_from_postgres(
                 source_column=rel_create.source_column,
                 target_column=rel_create.target_column,
             )
-            crud.create_relationship(db, resolved, autocommit=False)
-            relationships_created += 1
+            if create_import_relationship_if_new(
+                db,
+                source_id=src_id,
+                target_id=tgt_id,
+                source_label=rel_create.source_id,
+                target_label=rel_create.target_id,
+                resolved=resolved,
+                warnings=warnings,
+            ):
+                relationships_created += 1
 
         db.commit()
 
@@ -622,4 +695,256 @@ async def import_from_postgres(
         relationships_created=relationships_created,
         dataset_ids=dataset_ids,
         warnings=warnings,
+    )
+
+
+@router.post("/postgres/import", response_model=ImportResponse)
+async def import_from_postgres(
+    body: PostgresImportRequest,
+    db: Session = Depends(get_db),
+) -> ImportResponse:
+    """Import selected PostgreSQL tables (credentials in request body)."""
+    return run_postgres_import(
+        db,
+        _make_postgres_config(body.credentials),
+        body.tables,
+        body.database,
+        body.schema_name,
+        body.infer_relationships,
+        body.min_confidence,
+    )
+
+
+# ===========================================================================
+# MySQL connector routes
+# ===========================================================================
+
+def _make_mysql_config(creds: MySQLCredentials) -> MySQLConfig:
+    return MySQLConfig(
+        host=creds.host,
+        port=creds.port,
+        user=creds.user,
+        password=creds.password,
+        database=creds.database,
+        ssl=creds.ssl,
+    )
+
+
+@router.post("/mysql/test", response_model=MySQLTestResponse)
+async def test_mysql_connection(
+    credentials: MySQLCredentials,
+) -> MySQLTestResponse:
+    """Verify MySQL credentials and return accessible databases."""
+    config = _make_mysql_config(credentials)
+    connector = MySQLConnector(config)
+    try:
+        connector.test_connection()
+        databases = connector.list_databases()
+        return MySQLTestResponse(
+            success=True,
+            message="Connected successfully",
+            databases=databases,
+        )
+    except ConnectorError as exc:
+        return MySQLTestResponse(success=False, message=exc.user_message)
+    except Exception as exc:
+        logger.error("Unexpected error during MySQL test: %s", exc, exc_info=True)
+        return MySQLTestResponse(success=False, message="An unexpected error occurred.")
+
+
+@router.post("/mysql/introspect", response_model=list[TableInfoSchema])
+async def introspect_mysql(body: MySQLIntrospectRequest) -> list[TableInfoSchema]:
+    """List all base tables in the given database.schema."""
+    config = _make_mysql_config(body.credentials)
+    connector = MySQLConnector(config)
+    schema = body.schema_name or body.database
+    try:
+        tables = connector.list_tables(body.database, schema)
+        return [
+            TableInfoSchema(
+                name=t.name,
+                schema_name=t.schema,
+                database=t.database,
+                row_count=t.row_count,
+                comment=t.comment,
+            )
+            for t in tables
+        ]
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+    except Exception as exc:
+        logger.error("Error during MySQL introspection: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Schema introspection failed.") from exc
+
+
+@router.post("/mysql/infer-relationships", response_model=InferRelationshipsResponse)
+async def infer_mysql_relationships(
+    body: MySQLInferRelationshipsRequest,
+) -> InferRelationshipsResponse:
+    """Preview FK-inferred relationships from information_schema."""
+    config = _make_mysql_config(body.credentials)
+    inferrer = MySQLRelationshipInferrer(config)
+    schema = body.schema_name or body.database
+    try:
+        relationships = inferrer.infer_relationships(
+            body.database,
+            schema,
+            body.table_names,
+            min_confidence=body.min_confidence,
+        )
+        return InferRelationshipsResponse(
+            relationships=[
+                InferredRelationshipSchema(
+                    source_table=r.source_table,
+                    source_column=r.source_column,
+                    target_table=r.target_table,
+                    target_column=r.target_column,
+                    confidence=r.confidence,
+                    sample_query_count=r.sample_query_count,
+                )
+                for r in relationships
+            ],
+            queries_analysed=0,
+            lookback_days=0,
+        )
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+    except Exception as exc:
+        logger.error("Error during MySQL relationship inference: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Relationship inference failed.") from exc
+
+
+def run_mysql_import(
+    db: Session,
+    config: MySQLConfig,
+    tables: list[str],
+    database: str,
+    schema_name: str,
+    infer_relationships: bool = True,
+    min_confidence: float = 0.1,
+) -> ImportResponse:
+    """Import selected MySQL tables as SynthLayer Dataset nodes."""
+    schema = schema_name or database
+    connector = MySQLConnector(config)
+    inferrer = MySQLRelationshipInferrer(config) if infer_relationships else None
+    transformer = SnowflakeTransformer()
+
+    warnings: list[str] = []
+    tables_with_fields: list[tuple[TableInfo, list]] = []
+
+    try:
+        for table_name in tables:
+            fields = connector.describe_table(database, schema, table_name)
+            tables_with_fields.append((
+                TableInfo(
+                    name=table_name,
+                    schema=schema,
+                    database=database,
+                ),
+                fields,
+            ))
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+
+    inferred_rels = []
+    if inferrer and tables:
+        try:
+            inferred_rels = inferrer.infer_relationships(
+                database, schema, tables, min_confidence=min_confidence,
+            )
+        except ConnectorError as exc:
+            warnings.append(f"Relationship inference skipped: {exc.user_message}")
+        except Exception as exc:
+            warnings.append(f"Relationship inference skipped: {exc}")
+
+    dataset_creates, rel_creates = transformer.transform_import(
+        tables_with_fields, inferred_rels,
+    )
+    rel_creates = [
+        rc.model_copy(update={"connector_source": "mysql"})
+        for rc in rel_creates
+    ]
+
+    dataset_ids: list[str] = []
+    relationships_created = 0
+
+    try:
+        existing_names = {
+            ds.name for ds in crud.get_datasets(db, skip=0, limit=10_000)[0]
+        }
+
+        for ds_create in dataset_creates:
+            if ds_create.name in existing_names:
+                warnings.append(f"Dataset '{ds_create.name}' already exists — skipped.")
+                continue
+            created = crud.create_dataset(db, ds_create, autocommit=False)
+            dataset_ids.append(created.id)
+
+        all_datasets = crud.get_datasets(db, skip=0, limit=10_000)[0]
+        name_to_id = {ds.name.upper(): ds.id for ds in all_datasets}
+
+        for rel_create in rel_creates:
+            src_id = name_to_id.get(rel_create.source_id.upper())
+            tgt_id = name_to_id.get(rel_create.target_id.upper())
+            if not src_id or not tgt_id:
+                warnings.append(
+                    f"Relationship {rel_create.source_id} → {rel_create.target_id} "
+                    "skipped: one or both datasets not found after import."
+                )
+                continue
+            resolved = RelationshipCreate(
+                sourceId=src_id,
+                targetId=tgt_id,
+                sourceHandle=rel_create.source_handle,
+                targetHandle=rel_create.target_handle,
+                relationshipType=rel_create.relationship_type,
+                confidence=rel_create.confidence,
+                is_inferred=rel_create.is_inferred,
+                connector_source=rel_create.connector_source,
+                source_column=rel_create.source_column,
+                target_column=rel_create.target_column,
+            )
+            if create_import_relationship_if_new(
+                db,
+                source_id=src_id,
+                target_id=tgt_id,
+                source_label=rel_create.source_id,
+                target_label=rel_create.target_id,
+                resolved=resolved,
+                warnings=warnings,
+            ):
+                relationships_created += 1
+
+        db.commit()
+
+    except Exception as exc:
+        db.rollback()
+        logger.error("MySQL import failed, rolled back: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail="Import failed. All changes have been rolled back.",
+        ) from exc
+
+    return ImportResponse(
+        datasets_created=len(dataset_ids),
+        relationships_created=relationships_created,
+        dataset_ids=dataset_ids,
+        warnings=warnings,
+    )
+
+
+@router.post("/mysql/import", response_model=ImportResponse)
+async def import_from_mysql(
+    body: MySQLImportRequest,
+    db: Session = Depends(get_db),
+) -> ImportResponse:
+    """Import selected MySQL tables (credentials in request body)."""
+    return run_mysql_import(
+        db,
+        _make_mysql_config(body.credentials),
+        body.tables,
+        body.database,
+        body.schema_name,
+        body.infer_relationships,
+        body.min_confidence,
     )

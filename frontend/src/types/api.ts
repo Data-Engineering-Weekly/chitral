@@ -25,7 +25,33 @@ export interface SQLiteCredentials {
     schema_name?: string;
 }
 
-export type ConnectorCredentials = SnowflakeCredentials | SQLiteCredentials;
+export interface PostgresCredentials {
+    connector_type: 'postgres';
+    host: string;
+    port: number;
+    user: string;
+    password: string;
+    database: string;
+    sslmode?: string;
+}
+
+export interface MySQLCredentials {
+    connector_type: 'mysql';
+    host: string;
+    port: number;
+    user: string;
+    password: string;
+    database: string;
+    ssl?: boolean;
+}
+
+export type ConnectorCredentials =
+    | SnowflakeCredentials
+    | SQLiteCredentials
+    | PostgresCredentials
+    | MySQLCredentials;
+
+export type ConnectorType = ConnectorCredentials['connector_type'];
 
 // ---------------------------------------------------------------------------
 // Saved data sources (predefined connections; credentials live server-side)
@@ -36,7 +62,7 @@ export type DataSourceRole = 'source' | 'sink';
 export interface DataSourceResponse {
     id: string;
     name: string;
-    connector_type: 'snowflake' | 'sqlite';
+    connector_type: 'snowflake' | 'sqlite' | 'postgres' | 'mysql';
     database: string;
     schema_name: string;
     config_summary: string;   // never contains secrets
@@ -46,7 +72,7 @@ export interface DataSourceResponse {
 
 export interface DataSourceCreate {
     name: string;
-    connector_type: 'snowflake' | 'sqlite';
+    connector_type: 'snowflake' | 'sqlite' | 'postgres' | 'mysql';
     config: ConnectorCredentials;
     database: string;
     schema_name: string;

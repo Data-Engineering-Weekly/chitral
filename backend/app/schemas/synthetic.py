@@ -35,6 +35,8 @@ ConnectorCredentials = Annotated[
     Union[
         Annotated["SnowflakeCredentials", Tag("snowflake")],
         Annotated["SQLiteCredentials", Tag("sqlite")],
+        Annotated["PostgresCredentials", Tag("postgres")],
+        Annotated["MySQLCredentials", Tag("mysql")],
     ],
     Discriminator(_credential_discriminator),
 ]
@@ -108,5 +110,10 @@ class SynthesisStatusResponse(BaseModel):
 # all classes are defined) and calling model_rebuild() lets Pydantic resolve
 # the forward references used in ConnectorCredentials without a circular
 # import at module load time.
-from app.schemas.connector import SnowflakeCredentials, SQLiteCredentials  # noqa: E402, F811
+from app.schemas.connector import (  # noqa: E402, F811
+    MySQLCredentials,
+    PostgresCredentials,
+    SnowflakeCredentials,
+    SQLiteCredentials,
+)
 SynthesisRequest.model_rebuild()

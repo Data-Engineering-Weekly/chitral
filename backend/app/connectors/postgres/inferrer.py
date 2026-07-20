@@ -1,31 +1,61 @@
 """
-PostgresRelationshipInferrer — infers table relationships by analysing
-pg_stat_statements query logs for JOIN patterns.
+PostgresRelationshipInferrer — discovers FK relationships from information_schema.
 
-Requires pg_stat_statements extension to be enabled on the Postgres server.
-If not available, inference is skipped gracefully.
+Unlike Snowflake (query-log JOIN mining), Postgres uses declared FOREIGN KEY
+constraints. Confidence is always 1.0 for schema-declared FKs.
 """
 from __future__ import annotations
 
-import logging
+from typing import Any
 
-import sqlglot
-import sqlglot.expressions as exp
-
-from app.connectors.base import BaseRelationshipInferrer, ConnectorError, InferredRelationship
+from app.connectors.base import BaseRelationshipInferrer, InferredRelationship
 from app.connectors.postgres.client import PostgresConfig
 
-logger = logging.getLogger(__name__)
+# Declared FK metadata is authoritative.
+_FK_CONFIDENCE = 1.0
+_FK_SAMPLE_COUNT = 1
+
+_FK_QUERY = """
+SELECT
+    fk_kcu.table_name AS child_table,
+    fk_kcu.column_name AS child_column,
+    pk_kcu.table_name AS parent_table,
+    pk_kcu.column_name AS parent_column,
+    fk_kcu.ordinal_position
+FROM information_schema.referential_constraints rc
+JOIN information_schema.key_column_usage fk_kcu
+  ON fk_kcu.constraint_name = rc.constraint_name
+ AND fk_kcu.constraint_schema = rc.constraint_schema
+ AND fk_kcu.constraint_catalog = rc.constraint_catalog
+JOIN information_schema.key_column_usage pk_kcu
+  ON pk_kcu.constraint_name = rc.unique_constraint_name
+ AND pk_kcu.constraint_schema = rc.unique_constraint_schema
+ AND pk_kcu.constraint_catalog = rc.unique_constraint_catalog
+ AND pk_kcu.ordinal_position = fk_kcu.ordinal_position
+WHERE rc.constraint_schema = %s
+  AND fk_kcu.table_name = ANY(%s)
+ORDER BY child_table, ordinal_position
+"""
 
 
 class PostgresRelationshipInferrer(BaseRelationshipInferrer):
-    """
-    Infers relationships between tables by analysing pg_stat_statements.
-    Falls back gracefully if pg_stat_statements is not enabled.
-    """
+    """Infers relationships from PostgreSQL FOREIGN KEY constraints."""
 
     def __init__(self, config: PostgresConfig) -> None:
         self._config = config
+
+    def _get_connection(self, database: str) -> Any:
+        if database != self._config.database:
+            cfg = PostgresConfig(
+                host=self._config.host,
+                user=self._config.user,
+                password=self._config.password,
+                database=database,
+                port=self._config.port,
+                sslmode=self._config.sslmode,
+            )
+            return cfg.connect()
+        return self._config.connect()
 
     def fetch_query_logs(
         self,
@@ -34,39 +64,8 @@ class PostgresRelationshipInferrer(BaseRelationshipInferrer):
         lookback_days: int = 30,
         max_queries: int = 10_000,
     ) -> list[str]:
-        """
-        Fetch recent SELECT queries from pg_stat_statements.
-        Returns empty list if extension is not available.
-        """
-        conn = self._config.connect()
-        try:
-            cursor = conn.cursor()
-
-            # Check if pg_stat_statements is available
-            cursor.execute("""
-                SELECT COUNT(*) FROM pg_extension WHERE extname = 'pg_stat_statements'
-            """)
-            if cursor.fetchone()[0] == 0:
-                logger.warning("pg_stat_statements not enabled — skipping relationship inference")
-                return []
-
-            # Fetch recent SELECT queries
-            cursor.execute("""
-                SELECT query
-                FROM pg_stat_statements
-                WHERE query ILIKE '%%SELECT%%'
-                  AND query ILIKE '%%JOIN%%'
-                LIMIT %s
-            """, (max_queries,))
-
-            rows = cursor.fetchall()
-            return [row[0] for row in rows if row[0]]
-
-        except Exception as exc:
-            logger.warning("Could not fetch query logs: %s", exc)
-            return []
-        finally:
-            conn.close()
+        """Not used — Postgres inference reads FK metadata directly."""
+        return []
 
     def infer_relationships(
         self,
@@ -76,81 +75,50 @@ class PostgresRelationshipInferrer(BaseRelationshipInferrer):
         lookback_days: int = 30,
         min_confidence: float = 0.1,
     ) -> list[InferredRelationship]:
-        """
-        Parse query logs, extract JOIN patterns, return inferred relationships.
-        """
-        query_logs = self.fetch_query_logs(database, schema, lookback_days)
+        """Return FK relationships where both child and parent are in table_names.
 
-        if not query_logs:
+        SynthLayer convention: source = parent (referenced), target = child (FK).
+        lookback_days is ignored (kept for BaseRelationshipInferrer compatibility).
+        """
+        if not table_names or min_confidence > _FK_CONFIDENCE:
             return []
 
-        # Count how many queries contain each JOIN pattern
-        join_counts: dict[tuple, int] = {}
-        total = len(query_logs)
-
-        for sql in query_logs:
-            joins = self._extract_joins(sql)
-            for join in joins:
-                src_table, src_col, tgt_table, tgt_col = join
-
-                # Only care about tables the user selected
-                if src_table not in table_names or tgt_table not in table_names:
-                    continue
-
-                key = (src_table, src_col, tgt_table, tgt_col)
-                join_counts[key] = join_counts.get(key, 0) + 1
-
-        # Build results above min_confidence
-        results = []
-        seen = set()
-
-        for (src_table, src_col, tgt_table, tgt_col), count in join_counts.items():
-            confidence = count / total
-
-            if confidence < min_confidence:
-                continue
-
-            # Avoid duplicates (A→B and B→A — keep higher confidence)
-            pair = tuple(sorted([src_table, tgt_table]))
-            if pair in seen:
-                continue
-            seen.add(pair)
-
-            results.append(InferredRelationship(
-                source_table=src_table,
-                source_column=src_col,
-                target_table=tgt_table,
-                target_column=tgt_col,
-                confidence=round(confidence, 4),
-                sample_query_count=count,
-            ))
-
-        return results
-
-    def _extract_joins(self, sql: str) -> list[tuple[str, str, str, str]]:
-        """
-        Parse SQL and extract JOIN ON conditions.
-        Returns list of (left_table, left_col, right_table, right_col).
-        """
+        table_set = {name.lower() for name in table_names}
+        lookup_names = list(table_set)
+        conn = self._get_connection(database)
         try:
-            parsed = sqlglot.parse_one(sql, dialect="postgres")
-        except Exception:
-            return []  # skip malformed SQL silently
+            with conn.cursor() as cursor:
+                cursor.execute(_FK_QUERY, (schema, lookup_names))
+                rows = cursor.fetchall()
+        finally:
+            conn.close()
 
-        joins = []
-        for join in parsed.find_all(exp.Join):
-            condition = join.args.get("on")
-            if isinstance(condition, exp.EQ):
-                left = condition.left
-                right = condition.right
-                if isinstance(left, exp.Column) and isinstance(right, exp.Column):
-                    left_table = left.table.upper() if left.table else None
-                    right_table = right.table.upper() if right.table else None
-                    if left_table and right_table:
-                        joins.append((
-                            left_table,
-                            left.name.upper(),
-                            right_table,
-                            right.name.upper(),
-                        ))
-        return joins
+        relationships: list[InferredRelationship] = []
+        seen: set[tuple[str, str, str, str]] = set()
+
+        for child_table, child_col, parent_table, parent_col, _ordinal in rows:
+            if parent_table.lower() not in table_set:
+                continue
+            if child_table.lower() not in table_set:
+                continue
+
+            key = (parent_table, parent_col, child_table, child_col)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            relationships.append(
+                InferredRelationship(
+                    source_table=parent_table,
+                    source_column=parent_col,
+                    target_table=child_table,
+                    target_column=child_col,
+                    confidence=_FK_CONFIDENCE,
+                    sample_query_count=_FK_SAMPLE_COUNT,
+                ),
+            )
+
+        return sorted(
+            relationships,
+            key=lambda r: (r.target_table, r.target_column),
+        )

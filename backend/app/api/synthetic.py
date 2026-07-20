@@ -23,6 +23,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, make_transient
 
 from app.connectors.base import ConnectorError, ConnectorProfileProvider
+from app.connectors.mysql.client import MySQLConfig
+from app.connectors.mysql.profiler import MySQLProfiler
+from app.connectors.mysql.sampler import MySQLSampler
+from app.connectors.postgres.client import PostgresConfig
+from app.connectors.postgres.profiler import PostgresProfiler
+from app.connectors.postgres.sampler import PostgresSampler
 from app.connectors.snowflake.client import SnowflakeConfig
 from app.connectors.snowflake.profiler import SnowflakeProfiler
 from app.connectors.snowflake.sampler import SnowflakeSampler
@@ -33,7 +39,12 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.jobs import JobStatus, job_store
 from app.crud import crud
-from app.schemas.connector import SnowflakeCredentials, SQLiteCredentials
+from app.schemas.connector import (
+    MySQLCredentials,
+    PostgresCredentials,
+    SnowflakeCredentials,
+    SQLiteCredentials,
+)
 from app.schemas.synthetic import (
     SynthesisJobResponse,
     SynthesisRequest,
@@ -63,10 +74,67 @@ def _make_snowflake_config(creds: SnowflakeCredentials) -> SnowflakeConfig:
     )
 
 
+def _make_postgres_config(creds: PostgresCredentials) -> PostgresConfig:
+    return PostgresConfig(
+        host=creds.host,
+        port=creds.port,
+        user=creds.user,
+        password=creds.password,
+        database=creds.database,
+        sslmode=creds.sslmode,
+    )
+
+
+def _make_mysql_config(creds: MySQLCredentials) -> MySQLConfig:
+    return MySQLConfig(
+        host=creds.host,
+        port=creds.port,
+        user=creds.user,
+        password=creds.password,
+        database=creds.database,
+        ssl=creds.ssl,
+    )
+
+
+def _connector_label(
+    config: SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig,
+) -> str:
+    if isinstance(config, SQLiteConfig):
+        return "SQLite"
+    if isinstance(config, PostgresConfig):
+        return "PostgreSQL"
+    if isinstance(config, MySQLConfig):
+        return "MySQL"
+    return "Snowflake"
+
+
+def _profiler_for_config(
+    config: SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig,
+):
+    if isinstance(config, SQLiteConfig):
+        return SQLiteProfiler(config)
+    if isinstance(config, PostgresConfig):
+        return PostgresProfiler(config)
+    if isinstance(config, MySQLConfig):
+        return MySQLProfiler(config)
+    return SnowflakeProfiler(config)
+
+
+def _sampler_for_config(
+    config: SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig,
+):
+    if isinstance(config, SQLiteConfig):
+        return SQLiteSampler(config)
+    if isinstance(config, PostgresConfig):
+        return PostgresSampler(config)
+    if isinstance(config, MySQLConfig):
+        return MySQLSampler(config)
+    return SnowflakeSampler(config)
+
 
 def _run_synthesis_pipeline(
     job_id: str,
-    config: SnowflakeConfig | SQLiteConfig,
+    config: SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig,
     body: SynthesisRequest,
     datasets: list,
     relationships: list,
@@ -102,16 +170,13 @@ def _run_synthesis_pipeline(
         # an external profiling system can be swapped in here)
         # ----------------------------------------------------------------
         is_sqlite = isinstance(config, SQLiteConfig)
-        connector_label = "SQLite" if is_sqlite else "Snowflake"
+        connector_label = _connector_label(config)
 
         update(
             f"Profiling {len(table_names)} table(s) from {connector_label}…",
             step="profiling",
         )
-        if is_sqlite:
-            profiler = SQLiteProfiler(config)
-        else:
-            profiler = SnowflakeProfiler(config)
+        profiler = _profiler_for_config(config)
         provider = ConnectorProfileProvider(profiler)
 
         # Discriminator columns from each dataset's persisted synthesis_config
@@ -335,7 +400,7 @@ def _run_profile_engine(
             f"Sampling few-shot JSON examples from {len(llm_tables)} table(s)…",
             step="generating",
         )
-        sampler = SQLiteSampler(config) if is_sqlite else SnowflakeSampler(config)
+        sampler = _sampler_for_config(config)
         try:
             samples = sampler.sample_tables(
                 database=body.database,
@@ -518,10 +583,17 @@ async def generate_synthetic_data(
             )
         sink_creds = _build_creds(sink)
         if isinstance(sink_creds, SQLiteCredentials):
-            sink_config: SnowflakeConfig | SQLiteConfig = SQLiteConfig(
+            sink_config: (
+                SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig
+            ) = SQLiteConfig(
                 db_path=sink_creds.db_path,
                 database=sink_creds.database,
                 schema=sink_creds.schema_name,
+            )
+        elif isinstance(sink_creds, (PostgresCredentials, MySQLCredentials)):
+            raise HTTPException(
+                status_code=422,
+                detail=f"{sink_creds.connector_type.title()} sinks are not yet supported.",
             )
         else:
             sink_config = _make_snowflake_config(sink_creds)
@@ -535,11 +607,17 @@ async def generate_synthetic_data(
     # ---- Create job and submit to background thread ----
     job = job_store.create()
     if isinstance(creds, SQLiteCredentials):
-        config: SnowflakeConfig | SQLiteConfig = SQLiteConfig(
+        config: (
+            SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig
+        ) = SQLiteConfig(
             db_path=creds.db_path,
             database=creds.database,
             schema=creds.schema_name,
         )
+    elif isinstance(creds, PostgresCredentials):
+        config = _make_postgres_config(creds)
+    elif isinstance(creds, MySQLCredentials):
+        config = _make_mysql_config(creds)
     else:
         config = _make_snowflake_config(creds)
 

@@ -5,6 +5,8 @@ NVM_NODE_BIN := $(HOME)/.nvm/versions/node/$(shell ls $(HOME)/.nvm/versions/node
 export PATH := $(NVM_NODE_BIN):$(PATH)
 
 .PHONY: help install backend-install frontend-install test lint build ci
+.PHONY: test-db-up test-db-down test-db-logs test-postgres test-postgres-profiler test-postgres-api test-postgres-sampler
+.PHONY: test-mysql test-mysql-profiler test-mysql-api test-mysql-sampler
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*##"}; {printf "  %-20s %s\n", $$1, $$2}'
@@ -32,6 +34,44 @@ build: ## Build the frontend
 
 test\:e2e: ## Run browser E2E tests (Playwright)
 	cd frontend && npx playwright test
+
+# -- Connector integration test databases (Docker) --
+
+TEST_POSTGRES_URL ?= postgresql://synthlayer:synthlayer@localhost:5433/synthlayer_test
+TEST_MYSQL_URL ?= mysql://synthlayer:synthlayer@localhost:3307/synthlayer_test
+
+test-db-up: ## Start Postgres + MySQL test containers
+	docker compose -f docker-compose.test.yml up -d --wait
+
+test-db-down: ## Stop and remove test containers
+	docker compose -f docker-compose.test.yml down
+
+test-db-logs: ## Tail test container logs
+	docker compose -f docker-compose.test.yml logs -f
+
+test-postgres: test-db-up ## Run Postgres connector integration tests
+	cd backend && TEST_POSTGRES_URL="$(TEST_POSTGRES_URL)" uv run pytest tests/connectors/test_postgres_client.py -v -m integration
+
+test-postgres-profiler: test-db-up ## Run Postgres profiler integration tests
+	cd backend && TEST_POSTGRES_URL="$(TEST_POSTGRES_URL)" uv run pytest tests/connectors/test_postgres_profiler.py -v -m integration
+
+test-postgres-api: test-db-up ## Run Postgres API route integration tests
+	cd backend && TEST_POSTGRES_URL="$(TEST_POSTGRES_URL)" uv run pytest tests/connectors/test_postgres_api.py -v -m integration
+
+test-postgres-sampler: test-db-up ## Run Postgres sampler integration tests
+	cd backend && TEST_POSTGRES_URL="$(TEST_POSTGRES_URL)" uv run pytest tests/connectors/test_postgres_sampler.py -v -m integration
+
+test-mysql: test-db-up ## Run MySQL connector integration tests
+	cd backend && TEST_MYSQL_URL="$(TEST_MYSQL_URL)" uv run pytest tests/connectors/test_mysql_client.py -v -m integration
+
+test-mysql-profiler: test-db-up ## Run MySQL profiler integration tests
+	cd backend && TEST_MYSQL_URL="$(TEST_MYSQL_URL)" uv run pytest tests/connectors/test_mysql_profiler.py -v -m integration
+
+test-mysql-api: test-db-up ## Run MySQL API route integration tests
+	cd backend && TEST_MYSQL_URL="$(TEST_MYSQL_URL)" uv run pytest tests/connectors/test_mysql_api.py -v -m integration
+
+test-mysql-sampler: test-db-up ## Run MySQL sampler integration tests
+	cd backend && TEST_MYSQL_URL="$(TEST_MYSQL_URL)" uv run pytest tests/connectors/test_mysql_sampler.py -v -m integration
 
 # -- CI target (clean install + all checks) --
 

@@ -1,6 +1,19 @@
 import { useState } from 'react';
-import { HardDrive, Snowflake, Trash2 } from 'lucide-react';
-import type { DataSourceResponse } from '../../types/api';
+import { Database, HardDrive, Server, Snowflake, Trash2 } from 'lucide-react';
+import type { ConnectorType, DataSourceResponse } from '../../types/api';
+
+function SourceIcon({ type }: { type: ConnectorType }) {
+    switch (type) {
+        case 'sqlite':
+            return <HardDrive size={14} className="text-emerald-400 shrink-0" />;
+        case 'postgres':
+            return <Database size={14} className="text-sky-400 shrink-0" />;
+        case 'mysql':
+            return <Server size={14} className="text-orange-400 shrink-0" />;
+        default:
+            return <Snowflake size={14} className="text-[#29B5E8] shrink-0" />;
+    }
+}
 
 interface SavedSourcesListProps {
     sources: DataSourceResponse[];
@@ -24,9 +37,7 @@ export function SavedSourcesList({ sources, onUse, onDelete }: SavedSourcesListP
                         data-testid={`saved-source-${source.name}`}
                         className="flex items-center gap-3 px-3 py-2.5"
                     >
-                        {source.connector_type === 'sqlite'
-                            ? <HardDrive size={14} className="text-emerald-400 shrink-0" />
-                            : <Snowflake size={14} className="text-[#29B5E8] shrink-0" />}
+                        <SourceIcon type={source.connector_type} />
                         <div className="flex-1 min-w-0">
                             <p className="text-sm text-white truncate flex items-center gap-1.5">
                                 {source.name}

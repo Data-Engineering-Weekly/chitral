@@ -20,6 +20,8 @@ dependencies = [
 [project.optional-dependencies]
 connectors = [
     "snowflake-connector-python>=3.0",
+    "psycopg2-binary>=2.9",
+    "PyMySQL>=1.1",
     "sqlglot==29.0.1",
     "pandas>=2.0",
     "openai>=1.30",
@@ -40,4 +42,5 @@ pythonpath = ["."]
 asyncio_mode = "auto"
 markers = [
     "slow: long-running tests (large-scale generation, golden e2e)",
+    "integration: requires external services (Postgres, MySQL)",
 ]
