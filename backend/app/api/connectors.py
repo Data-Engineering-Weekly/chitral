@@ -18,6 +18,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.connectors.base import ConnectorError, TableInfo
+from app.connectors.mongodb.client import (
+    DEFAULT_SCHEMA,
+    MongoDBConfig,
+    MongoDBConnector,
+    resolve_mongodb_schema,
+)
+from app.connectors.mongodb.inferrer import MongoDBRelationshipInferrer
 from app.connectors.mysql.client import MySQLConfig, MySQLConnector
 from app.connectors.mysql.inferrer import MySQLRelationshipInferrer
 from app.connectors.postgres.client import PostgresConfig, PostgresConnector
@@ -37,6 +44,11 @@ from app.schemas.connector import (
     InferRelationshipsResponse,
     InferredRelationshipSchema,
     IntrospectRequest,
+    MongoDBCredentials,
+    MongoDBImportRequest,
+    MongoDBInferRelationshipsRequest,
+    MongoDBIntrospectRequest,
+    MongoDBTestResponse,
     MySQLCredentials,
     MySQLImportRequest,
     MySQLInferRelationshipsRequest,
@@ -942,6 +954,198 @@ async def import_from_mysql(
     return run_mysql_import(
         db,
         _make_mysql_config(body.credentials),
+        body.tables,
+        body.database,
+        body.schema_name,
+        body.infer_relationships,
+        body.min_confidence,
+    )
+
+
+# ===========================================================================
+# MongoDB connector routes
+# ===========================================================================
+
+def _make_mongodb_config(creds: MongoDBCredentials) -> MongoDBConfig:
+    return MongoDBConfig(uri=creds.uri)
+
+
+@router.post("/mongodb/test", response_model=MongoDBTestResponse)
+async def test_mongodb_connection(
+    credentials: MongoDBCredentials,
+) -> MongoDBTestResponse:
+    """Verify MongoDB credentials and return accessible databases.
+
+    System databases (admin, local, config) are omitted. An empty list after
+    a successful ping usually means the cluster has no application data yet
+    (common with the tmpfs Docker test container before seeding).
+    """
+    config = _make_mongodb_config(credentials)
+    connector = MongoDBConnector(config)
+    try:
+        connector.test_connection()
+        databases = connector.list_databases()
+        if databases:
+            message = "Connected successfully"
+        else:
+            message = (
+                "Connected successfully, but no application databases were found. "
+                "System databases (admin, local, config) are hidden. "
+                "For local Docker test data, run: python scripts/seed_e2e_dbs.py"
+            )
+        return MongoDBTestResponse(
+            success=True,
+            message=message,
+            databases=databases,
+        )
+    except ConnectorError as exc:
+        return MongoDBTestResponse(success=False, message=exc.user_message)
+    except Exception as exc:
+        logger.error("Unexpected error during MongoDB test: %s", exc, exc_info=True)
+        return MongoDBTestResponse(success=False, message="An unexpected error occurred.")
+
+
+@router.post("/mongodb/introspect", response_model=list[TableInfoSchema])
+async def introspect_mongodb(body: MongoDBIntrospectRequest) -> list[TableInfoSchema]:
+    """List all collections in the given database (schema sentinel: default)."""
+    config = _make_mongodb_config(body.credentials)
+    connector = MongoDBConnector(config)
+    schema = resolve_mongodb_schema(body.schema_name)
+    try:
+        tables = connector.list_tables(body.database, schema)
+        return [
+            TableInfoSchema(
+                name=t.name,
+                schema_name=t.schema,
+                database=t.database,
+                row_count=t.row_count,
+                comment=t.comment,
+            )
+            for t in tables
+        ]
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+    except Exception as exc:
+        logger.error("Error during MongoDB introspection: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Schema introspection failed.") from exc
+
+
+@router.post("/mongodb/infer-relationships", response_model=InferRelationshipsResponse)
+async def infer_mongodb_relationships(
+    body: MongoDBInferRelationshipsRequest,
+) -> InferRelationshipsResponse:
+    """MongoDB has no foreign keys — always returns an empty relationship list."""
+    config = _make_mongodb_config(body.credentials)
+    inferrer = MongoDBRelationshipInferrer(config)
+    schema = resolve_mongodb_schema(body.schema_name)
+    try:
+        relationships = inferrer.infer_relationships(
+            body.database,
+            schema,
+            body.table_names,
+            min_confidence=body.min_confidence,
+        )
+        return InferRelationshipsResponse(
+            relationships=[
+                InferredRelationshipSchema(
+                    source_table=r.source_table,
+                    source_column=r.source_column,
+                    target_table=r.target_table,
+                    target_column=r.target_column,
+                    confidence=r.confidence,
+                    sample_query_count=r.sample_query_count,
+                )
+                for r in relationships
+            ],
+            queries_analysed=0,
+            lookback_days=0,
+        )
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+    except Exception as exc:
+        logger.error("Error during MongoDB relationship inference: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Relationship inference failed.") from exc
+
+
+def run_mongodb_import(
+    db: Session,
+    config: MongoDBConfig,
+    tables: list[str],
+    database: str,
+    schema_name: str = DEFAULT_SCHEMA,
+    infer_relationships: bool = True,
+    min_confidence: float = 0.1,
+) -> ImportResponse:
+    """Import selected MongoDB collections as SynthLayer Dataset nodes.
+
+    Relationships are never created — MongoDB has no foreign keys.
+    ``infer_relationships`` / ``min_confidence`` are accepted for request-shape
+    parity with SQL connectors and ignored.
+    """
+    del infer_relationships, min_confidence  # API parity only
+    schema = resolve_mongodb_schema(schema_name)
+    connector = MongoDBConnector(config)
+    transformer = SnowflakeTransformer()
+
+    warnings: list[str] = []
+    tables_with_fields: list[tuple[TableInfo, list]] = []
+
+    try:
+        for table_name in tables:
+            fields = connector.describe_table(database, schema, table_name)
+            tables_with_fields.append((
+                TableInfo(
+                    name=table_name,
+                    schema=schema,
+                    database=database,
+                ),
+                fields,
+            ))
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+
+    dataset_creates, _ = transformer.transform_import(tables_with_fields, [])
+
+    dataset_ids: list[str] = []
+    try:
+        existing_names = {
+            ds.name for ds in crud.get_datasets(db, skip=0, limit=10_000)[0]
+        }
+
+        for ds_create in dataset_creates:
+            if ds_create.name in existing_names:
+                warnings.append(f"Dataset '{ds_create.name}' already exists — skipped.")
+                continue
+            created = crud.create_dataset(db, ds_create, autocommit=False)
+            dataset_ids.append(created.id)
+
+        db.commit()
+
+    except Exception as exc:
+        db.rollback()
+        logger.error("MongoDB import failed, rolled back: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail="Import failed. All changes have been rolled back.",
+        ) from exc
+
+    return ImportResponse(
+        datasets_created=len(dataset_ids),
+        relationships_created=0,
+        dataset_ids=dataset_ids,
+        warnings=warnings,
+    )
+
+
+@router.post("/mongodb/import", response_model=ImportResponse)
+async def import_from_mongodb(
+    body: MongoDBImportRequest,
+    db: Session = Depends(get_db),
+) -> ImportResponse:
+    """Import selected MongoDB collections (credentials in request body)."""
+    return run_mongodb_import(
+        db,
+        _make_mongodb_config(body.credentials),
         body.tables,
         body.database,
         body.schema_name,

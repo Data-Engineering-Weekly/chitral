@@ -1,10 +1,12 @@
-"""Step 1: credential schema validation for Postgres and MySQL."""
+"""Credential schema validation for Postgres, MySQL, and MongoDB."""
 from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
 
 from app.schemas.connector import (
+    MongoDBCredentials,
+    MongoDBImportRequest,
     MySQLCredentials,
     MySQLImportRequest,
     PostgresCredentials,
@@ -52,6 +54,20 @@ class TestMySQLCredentials:
         assert creds.ssl is False
 
 
+class TestMongoDBCredentials:
+
+    def test_valid_uri(self):
+        creds = MongoDBCredentials(
+            uri="mongodb+srv://user:pass@cluster.mongodb.net/",
+        )
+        assert creds.connector_type == "mongodb"
+        assert "cluster.mongodb.net" in creds.uri
+
+    def test_requires_uri(self):
+        with pytest.raises(ValidationError):
+            MongoDBCredentials()
+
+
 class TestDataSourceCreate:
 
     def test_postgres_config_validated_at_save(self):
@@ -85,6 +101,17 @@ class TestDataSourceCreate:
         )
         assert body.config["connector_type"] == "mysql"
 
+    def test_mongodb_config_validated_at_save(self):
+        body = DataSourceCreate(
+            name="mongo-local",
+            connector_type="mongodb",
+            config={"uri": "mongodb://localhost:27017"},
+            database="synthlayer_test",
+            schema_name="default",
+        )
+        assert body.config["connector_type"] == "mongodb"
+        assert body.config["uri"] == "mongodb://localhost:27017"
+
 
 class TestSynthesisRequestDiscriminator:
 
@@ -116,6 +143,17 @@ class TestSynthesisRequestDiscriminator:
         )
         assert req.credentials.connector_type == "mysql"
 
+    def test_mongodb_inline_credentials(self):
+        req = SynthesisRequest(
+            credentials=MongoDBCredentials(
+                uri="mongodb://localhost:27017",
+            ),
+            database="synthlayer_test",
+            schema_name="default",
+            tables=[TableSynthesisConfig(dataset_id="ds-1", table_name="users")],
+        )
+        assert req.credentials.connector_type == "mongodb"
+
 
 class TestImportRequests:
 
@@ -144,4 +182,13 @@ class TestImportRequests:
             database="analytics",
             tables=["users"],
         )
+        assert req.infer_relationships is True
+
+    def test_mongodb_import_request(self):
+        req = MongoDBImportRequest(
+            credentials=MongoDBCredentials(uri="mongodb://localhost:27017"),
+            database="synthlayer_test",
+            tables=["users", "orders"],
+        )
+        assert req.schema_name == "default"
         assert req.infer_relationships is True

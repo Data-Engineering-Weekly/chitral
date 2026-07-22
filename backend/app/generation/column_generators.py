@@ -189,7 +189,7 @@ class StringPatternGenerator(ColumnGenerator):
 
 
 class CategoricalGenerator(ColumnGenerator):
-    """Weighted sampling over profiled top-N categories, with a synthesized
+    """Weighted sampling over profiled categories, with a synthesized
     tail pool absorbing the residual probability mass.
 
     The tail pool is built once in __init__ from the provided rng (callers
@@ -231,6 +231,21 @@ class CategoricalGenerator(ColumnGenerator):
     def generate(self, n, *, rng, batch_start=0):
         idx = np.searchsorted(self._cum, rng.random(n), side="right")
         return self._values[np.clip(idx, 0, len(self._values) - 1)]
+
+
+class KnownValuePoolGenerator(ColumnGenerator):
+    """Sample from a known set of real values (categorical residual mass).
+
+    Used when a free-text column has no pattern_class: residual probability
+    must stay inside the profiled value vocabulary, never alphanumeric noise.
+    """
+
+    def __init__(self, values: list) -> None:
+        pool = list(dict.fromkeys(values))
+        self._values = np.asarray(pool if pool else [""], dtype=object)
+
+    def generate(self, n, *, rng, batch_start=0):
+        return self._values[rng.integers(0, len(self._values), n)]
 
 
 # ---------------------------------------------------------------------------
@@ -366,11 +381,20 @@ def build_value_generator(
             return SmallUniquePoolGenerator(profile.top_categories, pool_rng)
         return CounterSuffixUniqueStringGenerator(pattern_gen, profile.pattern_class)
     if profile.top_categories:
+        # Free-text categoricals (no uuid/email/digits/hex): any residual
+        # mass stays inside the profiled value set. Pattern-classified
+        # columns keep pattern-shaped tails (emails, digit codes, …).
+        if profile.pattern_class is None:
+            tail_generator: ColumnGenerator | None = KnownValuePoolGenerator(
+                profile.top_categories,
+            )
+        else:
+            tail_generator = pattern_gen
         return CategoricalGenerator(
             top_values=profile.top_categories,
             top_freqs=profile.top_category_freqs,
             distinct_count=profile.distinct_count,
-            tail_generator=pattern_gen,
+            tail_generator=tail_generator,
             pool_rng=pool_rng,
         )
     return pattern_gen

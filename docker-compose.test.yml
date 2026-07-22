@@ -15,6 +15,12 @@
 #   cd backend && uv run pytest tests/connectors/test_mysql_client.py -v -m integration
 #
 # Or use: make test-mysql
+#
+# MongoDB integration tests:
+#   export TEST_MONGODB_URL=mongodb://synthlayer:synthlayer@localhost:27018/?authSource=admin
+#   cd backend && uv run pytest tests/connectors/test_mongodb_client.py -v -m integration
+#
+# Or use: make test-mongodb
 
 services:
   postgres:
@@ -53,3 +59,29 @@ services:
       start_period: 15s
     tmpfs:
       - /var/lib/mysql
+
+  mongodb:
+    image: mongo:7
+    container_name: synthlayer-test-mongodb
+    ports:
+      - "27018:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: synthlayer
+      MONGO_INITDB_ROOT_PASSWORD: synthlayer
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mongosh",
+          "--quiet",
+          "-u", "synthlayer",
+          "-p", "synthlayer",
+          "--authenticationDatabase", "admin",
+          "--eval", "db.adminCommand('ping')",
+        ]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    tmpfs:
+      - /data/db

@@ -382,7 +382,9 @@ class SQLiteProfiler(BaseProfiler):
                         p.pattern_class = classify_pattern(match_counts, non_null)
                         offset += len(PATTERN_CLASSES)
 
-            # -- Per-column: categorical top-N (requires GROUP BY) --
+            # -- Per-column: categorical value set (requires GROUP BY) --
+            # Full distinct set (capped at _CATEGORICAL_MAX_DISTINCT) so
+            # free-text columns keep a real-value pool for generation.
             for col_name, _ in col_info:
                 p = profiles[col_name]
                 effective_type = p.data_type
@@ -399,7 +401,7 @@ class SQLiteProfiler(BaseProfiler):
                         f'WHERE {safe} IS NOT NULL '
                         f'GROUP BY {safe} '
                         f'ORDER BY freq DESC '
-                        f'LIMIT 20',
+                        f'LIMIT {_CATEGORICAL_MAX_DISTINCT}',
                     )
                     if freq_rows:
                         total_non_null = total_rows - p.null_count

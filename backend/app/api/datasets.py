@@ -1,6 +1,8 @@
 """
 Dataset API routes
 """
+import logging
+
 from fastapi import APIRouter, HTTPException, Depends, status
 from sqlalchemy.orm import Session
 from typing import List
@@ -12,6 +14,8 @@ from app.schemas import (
 )
 from app.crud import crud
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
 @router.post("", response_model=DatasetResponse, status_code=status.HTTP_201_CREATED)
@@ -20,8 +24,11 @@ async def create_dataset(dataset: DatasetCreate, db: Session = Depends(get_db)):
     try:
         db_dataset = crud.create_dataset(db, dataset)
         return db_dataset
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        logger.error("Failed to create dataset: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=500, detail="Failed to create dataset.",
+        ) from exc
 
 @router.get("", response_model=PaginatedDatasetsResponse)
 async def get_datasets(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
@@ -52,10 +59,13 @@ async def get_dataset_lineage(
             db, dataset_id, upstream_depth, downstream_depth, include_metrics
         )
         return lineage
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    except Exception as exc:
+        logger.error("Failed to load lineage for %s: %s", dataset_id, exc, exc_info=True)
+        raise HTTPException(
+            status_code=500, detail="Failed to load dataset lineage.",
+        ) from exc
 
 @router.get("/{dataset_id}", response_model=DatasetResponse)
 async def get_dataset(dataset_id: str, db: Session = Depends(get_db)):

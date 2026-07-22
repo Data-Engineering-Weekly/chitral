@@ -1,6 +1,8 @@
 """
 Metric API routes
 """
+import logging
+
 from fastapi import APIRouter, HTTPException, Depends, status
 from sqlalchemy.orm import Session
 from typing import List
@@ -8,6 +10,8 @@ from typing import List
 from app.core.database import get_db
 from app.schemas import MetricCreate, MetricUpdate, MetricResponse, SuccessResponse
 from app.crud import crud
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/metrics", tags=["metrics"])
 
@@ -17,8 +21,11 @@ async def create_metric(metric: MetricCreate, db: Session = Depends(get_db)):
     try:
         db_metric = crud.create_metric(db, metric)
         return db_metric
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        logger.error("Failed to create metric: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=500, detail="Failed to create metric.",
+        ) from exc
 
 @router.get("", response_model=List[MetricResponse])
 async def get_metrics(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):

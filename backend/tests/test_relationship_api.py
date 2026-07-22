@@ -65,6 +65,40 @@ class TestCorrelatedFanoutApi:
         rels = client.get("/api/relationships").json()
         assert any(r["id"] == rel_id for r in rels)
 
+    def test_spec_save_preserves_connector_inferred_edge(self, client):
+        """Connector-import edges (is_inferred, often empty column_pairs) must
+        survive a stale empty-canvas POST /spec."""
+        ids = []
+        for name in ("parents", "children"):
+            resp = client.post("/api/datasets", json={
+                "name": name, "type": "dimension",
+                "fields": [{"name": "id", "dataType": "INTEGER",
+                            "isPrimaryKey": name == "parents"}],
+            })
+            ids.append(resp.json()["id"])
+        rel = client.post("/api/relationships", json={
+            "sourceId": ids[0],
+            "targetId": ids[1],
+            "relationshipType": "one_to_many",
+            "sourceHandle": "id",
+            "targetHandle": "id",
+            "is_inferred": True,
+            "connector_source": "postgres",
+            "source_column": "id",
+            "target_column": "id",
+            # intentionally no columnPairs — matches connector import shape
+        })
+        assert rel.status_code == 201, rel.text
+        rel_id = rel.json()["id"]
+
+        graph = client.get("/spec").json()
+        graph["edges"] = []
+        resp = client.post("/spec", json=graph)
+        assert resp.status_code == 200
+
+        rels = client.get("/api/relationships").json()
+        assert any(r["id"] == rel_id for r in rels)
+
 
 class TestConditioningColumnApi:
 

@@ -17,6 +17,8 @@ from app.crud import crud
 from app.models import Relationship
 from app.schemas import DatasetCreate, DatasetUpdate, FieldSchema, MetricCreate, MetricUpdate, RelationshipCreate
 
+logger = logging.getLogger(__name__)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
@@ -162,6 +164,15 @@ async def get_spec_legacy(db: Session = Depends(get_db)):
             }
         })
     
+    def _canvas_handle(raw: str | None, *, kind: str, column: str | None) -> str | None:
+        """Map connector bare column names to DatasetNode handle ids."""
+        if raw and str(raw).startswith("col-"):
+            return raw
+        col = column or raw
+        if not col:
+            return raw
+        return f"col-{col}-{kind}"
+
     # Convert relationships to React Flow edges, including metadata
     # so the frontend can display relationship type and column details.
     edges = [
@@ -169,8 +180,12 @@ async def get_spec_legacy(db: Session = Depends(get_db)):
             "id": rel.id,
             "source": rel.source_id,
             "target": rel.target_id,
-            "sourceHandle": rel.source_handle,
-            "targetHandle": rel.target_handle,
+            "sourceHandle": _canvas_handle(
+                rel.source_handle, kind="source", column=getattr(rel, "source_column", None),
+            ),
+            "targetHandle": _canvas_handle(
+                rel.target_handle, kind="target", column=getattr(rel, "target_column", None),
+            ),
             "data": {
                 "relationshipType": rel.relationship_type,
                 "columnPairs": rel.column_pairs or [],
@@ -304,10 +319,8 @@ async def save_spec_legacy(data: dict, db: Session = Depends(get_db)):
                 crud.create_relationship(db, rel_data)
         
         # Only delete relationships that were removed from the canvas AND
-        # are not API-created relationships carrying rich metadata
-        # (column_pairs or a correlated_fanout flag). This prevents the
-        # debounced save from wiping relationships that haven't yet
-        # appeared as React Flow edges.
+        # are not API/connector-created relationships that may not yet have
+        # appeared as React Flow edges (debounced save race after import).
         for rel_id in existing_relationship_ids:
             if rel_id not in current_relationship_ids:
                 existing_rel = db.query(Relationship).filter(Relationship.id == rel_id).first()
@@ -315,6 +328,8 @@ async def save_spec_legacy(data: dict, db: Session = Depends(get_db)):
                     existing_rel.column_pairs
                     or getattr(existing_rel, "correlated_fanout", False)
                     or getattr(existing_rel, "conditioning_column", None)
+                    or getattr(existing_rel, "is_inferred", False)
+                    or getattr(existing_rel, "connector_source", None)
                 ):
                     continue
                 crud.delete_relationship(db, rel_id)
@@ -326,7 +341,8 @@ async def save_spec_legacy(data: dict, db: Session = Depends(get_db)):
             "edges_processed": len(edges)
         }
     
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Failed to save graph: {str(e)}")
+    except Exception as exc:
+        logger.error("Failed to save graph: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=500, detail="Failed to save graph.",
+        ) from exc

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Loader2, CheckCircle2, XCircle, HardDrive } from 'lucide-react';
 import type { SQLiteCredentials, TestResult, TableInfo } from '../../hooks/useSnowflakeIntrospect';
-import type { ConnectorCredentials } from '../../types/api';
+import type { SaveSourceHandler } from '../../types/api';
 import { SaveSourceInline } from './SaveSourceInline';
 
 interface SQLiteFormProps {
@@ -9,12 +9,7 @@ interface SQLiteFormProps {
     isLoading: boolean;
     onTest: (creds: SQLiteCredentials) => Promise<TestResult>;
     onIntrospect: (creds: SQLiteCredentials, database: string, schema: string) => Promise<TableInfo[]>;
-    onSaveSource?: (
-        name: string,
-        creds: ConnectorCredentials,
-        database: string,
-        schemaName: string,
-    ) => Promise<{ ok: boolean; message: string }>;
+    onSaveSource?: SaveSourceHandler;
 }
 
 export function SQLiteForm({ onBrowseSchema, isLoading, onTest, onIntrospect, onSaveSource }: SQLiteFormProps) {

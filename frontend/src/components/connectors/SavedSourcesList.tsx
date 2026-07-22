@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Database, HardDrive, Server, Snowflake, Trash2 } from 'lucide-react';
+import { Database, HardDrive, Leaf, Server, Snowflake, Trash2 } from 'lucide-react';
 import type { ConnectorType, DataSourceResponse } from '../../types/api';
 
 function SourceIcon({ type }: { type: ConnectorType }) {
@@ -10,6 +10,8 @@ function SourceIcon({ type }: { type: ConnectorType }) {
             return <Database size={14} className="text-sky-400 shrink-0" />;
         case 'mysql':
             return <Server size={14} className="text-orange-400 shrink-0" />;
+        case 'mongodb':
+            return <Leaf size={14} className="text-green-400 shrink-0" />;
         default:
             return <Snowflake size={14} className="text-[#29B5E8] shrink-0" />;
     }

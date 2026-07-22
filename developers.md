@@ -108,8 +108,13 @@ DATABASE_URL=sqlite:///./synthlayer.db
 API_PREFIX=/api
 APP_NAME=SynthLayer
 APP_VERSION=0.1.0
-CORS_ORIGINS=["http://localhost:5173","http://localhost:3000"]
+# Localhost frontends only by default. JSON array. Do not use ["*"] without auth.
+CORS_ORIGINS=["http://localhost:5173","http://127.0.0.1:5173","http://localhost:3000","http://127.0.0.1:3000"]
 ```
+
+> **Security:** SynthLayer has **no API authentication**. Saved data-source
+> passwords are stored **in plaintext** in `synthlayer.db`. Use only on a
+> trusted local machine. See the root [README](README.md) security section.
 
 For a Snowflake-connected workflow, add your Snowflake credentials:
 
@@ -325,7 +330,7 @@ The frontend dev server proxies API calls to the backend automatically via the V
 | `API_PREFIX` | `/api` | URL prefix for all API routes |
 | `APP_NAME` | `SynthLayer` | App name shown in docs |
 | `APP_VERSION` | `0.1.0` | App version shown in docs |
-| `CORS_ORIGINS` | `["http://localhost:5173"]` | Allowed CORS origins (JSON array) |
+| `CORS_ORIGINS` | localhost Vite/CRA origins (JSON array) | Allowed browser origins. Override for other hosts; never use `["*"]` without auth. |
 | `SNOWFLAKE_ACCOUNT` | — | Snowflake account identifier |
 | `SNOWFLAKE_USER` | — | Snowflake username |
 | `SNOWFLAKE_PASSWORD` | — | Snowflake password |

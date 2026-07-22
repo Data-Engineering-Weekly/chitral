@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
     API_BASE,
     type ConnectorCredentials,
+    type MongoDBCredentials,
     type MySQLCredentials,
     type PostgresCredentials,
     type SnowflakeCredentials,
@@ -14,6 +15,7 @@ import {
 // Re-export for existing imports (types now live in src/types/api.ts)
 export type {
     ConnectorCredentials,
+    MongoDBCredentials,
     MySQLCredentials,
     PostgresCredentials,
     SnowflakeCredentials,
@@ -408,6 +410,98 @@ export function useMySQLIntrospect() {
                     database,
                     schema_name,
                     infer_relationships: true,
+                }),
+            });
+            if (!res.ok) {
+                const err = await res.json();
+                throw new Error(err.detail ?? `HTTP ${res.status}`);
+            }
+            return await res.json();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Import failed';
+            setError(msg);
+            return null;
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    return { testConnection, introspect, importTables, isLoading, error };
+}
+
+// ---------------------------------------------------------------------------
+// MongoDB hook
+// ---------------------------------------------------------------------------
+
+export function useMongoDBIntrospect() {
+    const [isLoading, setIsLoading] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const testConnection = async (creds: MongoDBCredentials): Promise<TestResult> => {
+        setIsLoading(true);
+        setError(null);
+        try {
+            const res = await fetch(`${API_BASE}/connectors/mongodb/test`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(creds),
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return await res.json();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Connection test failed';
+            setError(msg);
+            return { success: false, message: msg, databases: null };
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const introspect = async (
+        creds: MongoDBCredentials,
+        database: string,
+        schema_name: string = 'default',
+    ): Promise<TableInfo[]> => {
+        setIsLoading(true);
+        setError(null);
+        try {
+            const res = await fetch(`${API_BASE}/connectors/mongodb/introspect`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ credentials: creds, database, schema_name }),
+            });
+            if (!res.ok) {
+                const err = await res.json();
+                throw new Error(err.detail ?? `HTTP ${res.status}`);
+            }
+            return await res.json();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Introspection failed';
+            setError(msg);
+            return [];
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const importTables = async (
+        creds: MongoDBCredentials,
+        tables: string[],
+        database: string,
+        schema_name: string = 'default',
+    ): Promise<ImportResult | null> => {
+        setIsLoading(true);
+        setError(null);
+        try {
+            const res = await fetch(`${API_BASE}/connectors/mongodb/import`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    credentials: creds,
+                    tables,
+                    database,
+                    schema_name,
+                    infer_relationships: false,
                 }),
             });
             if (!res.ok) {

@@ -3,6 +3,11 @@
 Secrecy contract: DataSourceResponse never carries the raw config —
 config_summary is the only connection detail exposed, and it excludes
 passwords by construction.
+
+Persistence note: the server *does* store full credentials (including
+passwords) in plaintext in the local app DB for saved sources. That is
+intentional for a local single-user tool; see the root README security
+section. Encrypt-at-rest is not implemented yet.
 """
 from __future__ import annotations
 
@@ -14,7 +19,7 @@ from pydantic import BaseModel, Field, model_validator
 
 class DataSourceCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    connector_type: Literal["snowflake", "sqlite", "postgres", "mysql"]
+    connector_type: Literal["snowflake", "sqlite", "postgres", "mysql", "mongodb"]
     config: dict
     database: str = "main"
     schema_name: str = "main"
@@ -26,6 +31,7 @@ class DataSourceCreate(BaseModel):
         """Parse config through the matching credentials schema so a
         malformed source fails at save time, not at job time."""
         from app.schemas.connector import (
+            MongoDBCredentials,
             MySQLCredentials,
             PostgresCredentials,
             SnowflakeCredentials,
@@ -38,6 +44,7 @@ class DataSourceCreate(BaseModel):
             "sqlite": SQLiteCredentials,
             "postgres": PostgresCredentials,
             "mysql": MySQLCredentials,
+            "mongodb": MongoDBCredentials,
             "snowflake": SnowflakeCredentials,
         }
         parsed = parsers[self.connector_type](**cfg)

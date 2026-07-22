@@ -28,11 +28,35 @@ interface SynthesisPanelProps {
     isOpen: boolean;
     onClose: () => void;
     onOpenConnectSource?: () => void;
+    /** Bump when the canvas is cleared (New Canvas) to drop stale table picks. */
+    selectionResetKey?: number;
 }
 
 type PanelStep = 'configure' | 'running' | 'done';
 
-export function SynthesisPanel({ isOpen, onClose, onOpenConnectSource }: SynthesisPanelProps) {
+function pruneIdSet(prev: Set<string>, liveIds: Set<string>): Set<string> {
+    let changed = false;
+    const next = new Set<string>();
+    for (const id of prev) {
+        if (liveIds.has(id)) next.add(id);
+        else changed = true;
+    }
+    return changed ? next : prev;
+}
+
+function pruneIdMap<T>(prev: Map<string, T>, liveIds: Set<string>): Map<string, T> {
+    let changed = false;
+    const next = new Map<string, T>();
+    for (const [id, value] of prev) {
+        if (liveIds.has(id)) next.set(id, value);
+        else changed = true;
+    }
+    return changed ? next : prev;
+}
+
+export function SynthesisPanel({
+    isOpen, onClose, onOpenConnectSource, selectionResetKey = 0,
+}: SynthesisPanelProps) {
     const [step, setStep] = useState<PanelStep>('configure');
 
     // Data source (saved connection — credentials live server-side)
@@ -70,6 +94,34 @@ export function SynthesisPanel({ isOpen, onClose, onOpenConnectSource }: Synthes
         }
         return () => { if (pollRef.current) clearInterval(pollRef.current); };
     }, [isOpen]);
+
+    // Drop table picks that no longer exist on the canvas (re-import / delete).
+    useEffect(() => {
+        const liveIds = new Set(datasets.map(d => d.id));
+        setSelectedDatasetIds(prev => pruneIdSet(prev, liveIds));
+        setOutputRows(prev => pruneIdMap(prev, liveIds));
+        setLlmCols(prev => pruneIdMap(prev, liveIds));
+        setExpandedLlm(prev => pruneIdSet(prev, liveIds));
+    }, [datasets]);
+
+    // New Canvas (and similar) bumps this key so selections never carry over.
+    useEffect(() => {
+        if (selectionResetKey === 0) return;
+        setSelectedDatasetIds(new Set());
+        setOutputRows(new Map());
+        setLlmCols(new Map());
+        setExpandedLlm(new Set());
+        setTableSearch('');
+        setSelectedSourceId('');
+        setSelectedSinkId('');
+        setSourceTables(null);
+        setDatasets([]);
+        setRelationships([]);
+        if (isOpen) {
+            void loadCanvasData();
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectionResetKey]);
 
     // Introspect the picked source so table mismatches surface BEFORE the job
     useEffect(() => {
@@ -132,8 +184,12 @@ export function SynthesisPanel({ isOpen, onClose, onOpenConnectSource }: Synthes
             const next = new Set(prev);
             if (next.has(id)) {
                 next.delete(id);
-            } else if (next.size < MAX_TABLES) {
-                next.add(id);
+            } else {
+                // Cap against tables that still exist on the canvas — ignore
+                // any stale IDs that haven't been pruned yet this tick.
+                const liveIds = new Set(datasets.map(d => d.id));
+                const liveSelected = [...next].filter(sid => liveIds.has(sid)).length;
+                if (liveSelected < MAX_TABLES) next.add(id);
             }
             return next;
         });
@@ -225,18 +281,20 @@ export function SynthesisPanel({ isOpen, onClose, onOpenConnectSource }: Synthes
 
     const sourceConnections = dataSources.sources.filter(s => s.role !== 'sink');
     const sinkConnections = dataSources.sources.filter(s => s.role === 'sink');
+    // Only count / gate on datasets that still exist on the canvas.
     const selectedDatasets = datasets.filter(d => selectedDatasetIds.has(d.id));
+    const selectedCount = selectedDatasets.length;
     const filteredDatasets = datasets.filter(
         d => d.name.toLowerCase().includes(tableSearch.trim().toLowerCase()),
     );
-    const atCap = selectedDatasetIds.size >= MAX_TABLES;
+    const atCap = selectedCount >= MAX_TABLES;
     // selected canvas tables that don't exist in the picked source
     const missingFromSource = sourceTables === null
         ? []
         : selectedDatasets.filter(d => !sourceTables.has(d.name)).map(d => d.name);
     const canGenerate = !!selectedSourceId
-        && selectedDatasetIds.size >= 1
-        && selectedDatasetIds.size <= MAX_TABLES
+        && selectedCount >= 1
+        && selectedCount <= MAX_TABLES
         && missingFromSource.length === 0;
     const datasetNamesById = new Map(datasets.map(d => [d.id, d.name]));
 
@@ -306,7 +364,7 @@ export function SynthesisPanel({ isOpen, onClose, onOpenConnectSource }: Synthes
                                         data-testid="table-counter"
                                         className={`text-xs tabular-nums ${atCap ? 'text-purple-300' : 'text-zinc-500'}`}
                                     >
-                                        {selectedDatasetIds.size}/{MAX_TABLES} selected
+                                        {selectedCount}/{MAX_TABLES} selected
                                     </span>
                                 </div>
                                 <div className="relative mb-2">

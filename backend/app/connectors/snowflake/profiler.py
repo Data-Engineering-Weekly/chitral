@@ -59,7 +59,10 @@ class ColumnProfile:
     mean_value: float | None = None
     stddev_value: float | None = None
 
-    # Low-cardinality VARCHAR (distinct_count <= 500)
+    # Low-cardinality VARCHAR (distinct_count <= 500): up to
+    # _CATEGORICAL_MAX_DISTINCT distinct values with frequencies,
+    # ordered by frequency descending (full value set when cardinality
+    # is within the categorical threshold).
     top_categories: list[str] = field(default_factory=list)
     top_category_freqs: list[float] = field(default_factory=list)
 
@@ -512,7 +515,11 @@ class SnowflakeProfiler(BaseProfiler):
                         p.pattern_class = classify_pattern(match_counts, non_null)
                         offset += len(PATTERN_CLASSES)
 
-            # -- Per-column: categorical top-N (requires GROUP BY) --
+            # -- Per-column: categorical value set (requires GROUP BY) --
+            # Fetch up to _CATEGORICAL_MAX_DISTINCT values so free-text
+            # columns (names, etc.) keep a real-value pool for generation
+            # instead of an alphanumeric tail. Discriminator group queries
+            # still use a smaller top-N elsewhere.
             for col_name, _ in col_info:
                 p = profiles[col_name]
                 effective_type = p.data_type
@@ -529,7 +536,7 @@ class SnowflakeProfiler(BaseProfiler):
                         f"WHERE {safe} IS NOT NULL "
                         f"GROUP BY {safe} "
                         f"ORDER BY freq DESC "
-                        f"LIMIT 20",  # noqa: S608
+                        f"LIMIT {_CATEGORICAL_MAX_DISTINCT}",  # noqa: S608
                     )
                     if freq_rows:
                         total_non_null = total_rows - p.null_count

@@ -1,18 +1,12 @@
 import { useState } from 'react';
 import { BookmarkPlus, CheckCircle2, Loader2 } from 'lucide-react';
-import type { ConnectorCredentials } from '../../types/api';
+import type { ConnectorCredentials, SaveSourceHandler } from '../../types/api';
 
 interface SaveSourceInlineProps {
     credentials: ConnectorCredentials;
     database: string;
     schemaName: string;
-    onSave: (
-        name: string,
-        creds: ConnectorCredentials,
-        database: string,
-        schemaName: string,
-        role: 'source' | 'sink',
-    ) => Promise<{ ok: boolean; message: string }>;
+    onSave: SaveSourceHandler;
 }
 
 /**

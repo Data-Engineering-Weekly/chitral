@@ -2,7 +2,27 @@
 from __future__ import annotations
 
 from app.connectors.base import FieldInfo, InferredRelationship, TableInfo
-from app.connectors.snowflake.transformer import SnowflakeTransformer
+from app.connectors.snowflake.transformer import SnowflakeTransformer, _map_type
+
+
+class TestMapType:
+    """Shared type mapping used by all connector imports."""
+
+    def test_canonical_json_passthrough(self):
+        assert _map_type("JSON") == "JSON"
+
+    def test_snowflake_variant_object_array(self):
+        assert _map_type("VARIANT") == "JSON"
+        assert _map_type("OBJECT") == "JSON"
+        assert _map_type("ARRAY") == "JSON"
+
+    def test_existing_sql_types_unchanged(self):
+        assert _map_type("INTEGER") == "INTEGER"
+        assert _map_type("VARCHAR") == "VARCHAR"
+        assert _map_type("BOOLEAN") == "BOOLEAN"
+        assert _map_type("FLOAT") == "FLOAT"
+        assert _map_type("TIMESTAMP_NTZ") == "TIMESTAMP"
+        assert _map_type("BINARY") == "BINARY"
 
 
 def _field(name: str, *, pk: bool = False) -> FieldInfo:

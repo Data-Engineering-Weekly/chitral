@@ -322,7 +322,7 @@ class PostgresProfiler(BaseProfiler):
                         p.pattern_class = classify_pattern(match_counts, non_null)
                         offset += len(PATTERN_CLASSES)
 
-            # Categorical top-N
+            # Categorical value set (full distinct set within threshold)
             for col_name, _ in col_info:
                 p = profiles[col_name]
                 effective_type = p.data_type
@@ -336,7 +336,8 @@ class PostgresProfiler(BaseProfiler):
                         conn,
                         f"SELECT {safe}::text, COUNT(*) AS freq "
                         f"FROM {fqn} WHERE {safe} IS NOT NULL "
-                        f"GROUP BY {safe} ORDER BY freq DESC LIMIT {_TOP_VALUES_LIMIT}",
+                        f"GROUP BY {safe} ORDER BY freq DESC "
+                        f"LIMIT {_CATEGORICAL_MAX_DISTINCT}",
                     )
                     if freq_rows:
                         total_non_null = total_rows - p.null_count
