@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Loader2, CheckCircle2, XCircle, Server } from 'lucide-react';
 import type { MySQLCredentials, TestResult } from '../../hooks/useSnowflakeIntrospect';
-import type { ConnectorCredentials } from '../../types/api';
+import type { SaveSourceHandler } from '../../types/api';
 import { SaveSourceInline } from './SaveSourceInline';
 
 interface MySQLFormProps {
@@ -9,12 +9,7 @@ interface MySQLFormProps {
     onBrowseSchema: (creds: MySQLCredentials, database: string, schema: string) => void;
     isLoading: boolean;
     onTest: (creds: MySQLCredentials) => Promise<TestResult>;
-    onSaveSource?: (
-        name: string,
-        creds: ConnectorCredentials,
-        database: string,
-        schemaName: string,
-    ) => Promise<{ ok: boolean; message: string }>;
+    onSaveSource?: SaveSourceHandler;
 }
 
 export function MySQLForm({

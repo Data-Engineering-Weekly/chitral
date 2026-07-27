@@ -23,6 +23,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, make_transient
 
 from app.connectors.base import ConnectorError, ConnectorProfileProvider
+from app.connectors.mongodb.client import MongoDBConfig
+from app.connectors.mongodb.profiler import MongoDBProfiler
+from app.connectors.mongodb.sampler import MongoDBSampler
 from app.connectors.mysql.client import MySQLConfig
 from app.connectors.mysql.profiler import MySQLProfiler
 from app.connectors.mysql.sampler import MySQLSampler
@@ -40,6 +43,7 @@ from app.core.database import get_db
 from app.core.jobs import JobStatus, job_store
 from app.crud import crud
 from app.schemas.connector import (
+    MongoDBCredentials,
     MySQLCredentials,
     PostgresCredentials,
     SnowflakeCredentials,
@@ -96,45 +100,54 @@ def _make_mysql_config(creds: MySQLCredentials) -> MySQLConfig:
     )
 
 
-def _connector_label(
-    config: SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig,
-) -> str:
+def _make_mongodb_config(creds: MongoDBCredentials) -> MongoDBConfig:
+    return MongoDBConfig(uri=creds.uri)
+
+
+_ConnectorConfig = (
+    SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig | MongoDBConfig
+)
+
+
+def _connector_label(config: _ConnectorConfig) -> str:
     if isinstance(config, SQLiteConfig):
         return "SQLite"
     if isinstance(config, PostgresConfig):
         return "PostgreSQL"
     if isinstance(config, MySQLConfig):
         return "MySQL"
+    if isinstance(config, MongoDBConfig):
+        return "MongoDB"
     return "Snowflake"
 
 
-def _profiler_for_config(
-    config: SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig,
-):
+def _profiler_for_config(config: _ConnectorConfig):
     if isinstance(config, SQLiteConfig):
         return SQLiteProfiler(config)
     if isinstance(config, PostgresConfig):
         return PostgresProfiler(config)
     if isinstance(config, MySQLConfig):
         return MySQLProfiler(config)
+    if isinstance(config, MongoDBConfig):
+        return MongoDBProfiler(config)
     return SnowflakeProfiler(config)
 
 
-def _sampler_for_config(
-    config: SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig,
-):
+def _sampler_for_config(config: _ConnectorConfig):
     if isinstance(config, SQLiteConfig):
         return SQLiteSampler(config)
     if isinstance(config, PostgresConfig):
         return PostgresSampler(config)
     if isinstance(config, MySQLConfig):
         return MySQLSampler(config)
+    if isinstance(config, MongoDBConfig):
+        return MongoDBSampler(config)
     return SnowflakeSampler(config)
 
 
 def _run_synthesis_pipeline(
     job_id: str,
-    config: SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig,
+    config: _ConnectorConfig,
     body: SynthesisRequest,
     datasets: list,
     relationships: list,
@@ -465,8 +478,8 @@ def _run_profile_engine(
         except Exception as exc:  # noqa: BLE001
             logger.exception("Sink write failed for job %s", job_id)
             warnings = warnings + [
-                f"Sink write failed: {type(exc).__name__}: {exc}. "
-                "Generated data is still available for download.",
+                "Sink write failed. Generated data is still available for download. "
+                "Check server logs for details.",
             ]
             complete_msg = "Complete — sink write failed (see warnings)"
 
@@ -583,17 +596,33 @@ async def generate_synthetic_data(
             )
         sink_creds = _build_creds(sink)
         if isinstance(sink_creds, SQLiteCredentials):
-            sink_config: (
-                SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig
-            ) = SQLiteConfig(
+            sink_config: _ConnectorConfig = SQLiteConfig(
                 db_path=sink_creds.db_path,
                 database=sink_creds.database,
                 schema=sink_creds.schema_name,
             )
-        elif isinstance(sink_creds, (PostgresCredentials, MySQLCredentials)):
+        elif isinstance(
+            sink_creds,
+            (PostgresCredentials, MySQLCredentials, MongoDBCredentials),
+        ):
+            # Same limitation for all three: generation/sink.py only has
+            # writers for SQLite and Snowflake — no Postgres/MySQL/MongoDB
+            # materialization path yet.
+            _sink_labels = {
+                "postgres": "PostgreSQL",
+                "mysql": "MySQL",
+                "mongodb": "MongoDB",
+            }
+            label = _sink_labels.get(
+                sink_creds.connector_type, sink_creds.connector_type,
+            )
             raise HTTPException(
                 status_code=422,
-                detail=f"{sink_creds.connector_type.title()} sinks are not yet supported.",
+                detail=(
+                    f"{label} sink writes are not implemented yet — "
+                    "synthetic data can only be materialized into SQLite "
+                    "or Snowflake sinks."
+                ),
             )
         else:
             sink_config = _make_snowflake_config(sink_creds)
@@ -607,9 +636,7 @@ async def generate_synthetic_data(
     # ---- Create job and submit to background thread ----
     job = job_store.create()
     if isinstance(creds, SQLiteCredentials):
-        config: (
-            SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig
-        ) = SQLiteConfig(
+        config: _ConnectorConfig = SQLiteConfig(
             db_path=creds.db_path,
             database=creds.database,
             schema=creds.schema_name,
@@ -618,6 +645,8 @@ async def generate_synthetic_data(
         config = _make_postgres_config(creds)
     elif isinstance(creds, MySQLCredentials):
         config = _make_mysql_config(creds)
+    elif isinstance(creds, MongoDBCredentials):
+        config = _make_mongodb_config(creds)
     else:
         config = _make_snowflake_config(creds)
 

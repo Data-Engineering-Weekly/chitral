@@ -1,6 +1,8 @@
 """
 Relationship API routes
 """
+import logging
+
 from fastapi import APIRouter, HTTPException, Depends, status
 from sqlalchemy.orm import Session
 from typing import List
@@ -10,6 +12,8 @@ from app.schemas import RelationshipCreate, RelationshipResponse, SuccessRespons
 from app.schemas.relationship import RelationshipUpdate
 from app.crud import crud
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/relationships", tags=["relationships"])
 
 @router.post("", response_model=RelationshipResponse, status_code=status.HTTP_201_CREATED)
@@ -18,8 +22,11 @@ async def create_relationship(relationship: RelationshipCreate, db: Session = De
     try:
         db_relationship = crud.create_relationship(db, relationship)
         return db_relationship
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        logger.error("Failed to create relationship: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=500, detail="Failed to create relationship.",
+        ) from exc
 
 @router.get("", response_model=List[RelationshipResponse])
 async def get_relationships(db: Session = Depends(get_db)):

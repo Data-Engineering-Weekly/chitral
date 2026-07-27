@@ -37,6 +37,7 @@ ConnectorCredentials = Annotated[
         Annotated["SQLiteCredentials", Tag("sqlite")],
         Annotated["PostgresCredentials", Tag("postgres")],
         Annotated["MySQLCredentials", Tag("mysql")],
+        Annotated["MongoDBCredentials", Tag("mongodb")],
     ],
     Discriminator(_credential_discriminator),
 ]
@@ -111,6 +112,7 @@ class SynthesisStatusResponse(BaseModel):
 # the forward references used in ConnectorCredentials without a circular
 # import at module load time.
 from app.schemas.connector import (  # noqa: E402, F811
+    MongoDBCredentials,
     MySQLCredentials,
     PostgresCredentials,
     SnowflakeCredentials,

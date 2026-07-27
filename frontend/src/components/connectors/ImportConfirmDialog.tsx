@@ -31,6 +31,10 @@ const INFO_NOTE: Record<ConnectorType, { className: string; text: string }> = {
         className: 'bg-orange-500/10 border border-orange-500/20 text-orange-300',
         text: 'Relationships will be inferred from declared foreign key constraints in MySQL.',
     },
+    mongodb: {
+        className: 'bg-green-500/10 border border-green-500/20 text-green-300',
+        text: 'Collections will be imported as datasets. Field types are inferred from sampled documents. No relationships — MongoDB has no foreign keys.',
+    },
 };
 
 const CONFIRM_BUTTON: Record<ConnectorType, string> = {
@@ -38,6 +42,7 @@ const CONFIRM_BUTTON: Record<ConnectorType, string> = {
     sqlite: 'bg-emerald-600 hover:bg-emerald-500',
     postgres: 'bg-sky-600 hover:bg-sky-500',
     mysql: 'bg-orange-600 hover:bg-orange-500',
+    mongodb: 'bg-green-600 hover:bg-green-500',
 };
 
 export function ImportConfirmDialog({

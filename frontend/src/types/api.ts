@@ -45,11 +45,17 @@ export interface MySQLCredentials {
     ssl?: boolean;
 }
 
+export interface MongoDBCredentials {
+    connector_type: 'mongodb';
+    uri: string;
+}
+
 export type ConnectorCredentials =
     | SnowflakeCredentials
     | SQLiteCredentials
     | PostgresCredentials
-    | MySQLCredentials;
+    | MySQLCredentials
+    | MongoDBCredentials;
 
 export type ConnectorType = ConnectorCredentials['connector_type'];
 
@@ -62,7 +68,7 @@ export type DataSourceRole = 'source' | 'sink';
 export interface DataSourceResponse {
     id: string;
     name: string;
-    connector_type: 'snowflake' | 'sqlite' | 'postgres' | 'mysql';
+    connector_type: 'snowflake' | 'sqlite' | 'postgres' | 'mysql' | 'mongodb';
     database: string;
     schema_name: string;
     config_summary: string;   // never contains secrets
@@ -72,12 +78,21 @@ export interface DataSourceResponse {
 
 export interface DataSourceCreate {
     name: string;
-    connector_type: 'snowflake' | 'sqlite' | 'postgres' | 'mysql';
+    connector_type: 'snowflake' | 'sqlite' | 'postgres' | 'mysql' | 'mongodb';
     config: ConnectorCredentials;
     database: string;
     schema_name: string;
     role: DataSourceRole;
 }
+
+/** Callback used by Connect forms / post-import save UI. */
+export type SaveSourceHandler = (
+    name: string,
+    creds: ConnectorCredentials,
+    database: string,
+    schemaName: string,
+    role: DataSourceRole,
+) => Promise<{ ok: boolean; message: string }>;
 
 export interface DataSourceTestResponse {
     success: boolean;

@@ -7,6 +7,7 @@ export PATH := $(NVM_NODE_BIN):$(PATH)
 .PHONY: help install backend-install frontend-install test lint build ci
 .PHONY: test-db-up test-db-down test-db-logs test-postgres test-postgres-profiler test-postgres-api test-postgres-sampler
 .PHONY: test-mysql test-mysql-profiler test-mysql-api test-mysql-sampler
+.PHONY: test-mongodb test-mongodb-profiler test-mongodb-api test-mongodb-sampler
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*##"}; {printf "  %-20s %s\n", $$1, $$2}'
@@ -39,8 +40,9 @@ test\:e2e: ## Run browser E2E tests (Playwright)
 
 TEST_POSTGRES_URL ?= postgresql://synthlayer:synthlayer@localhost:5433/synthlayer_test
 TEST_MYSQL_URL ?= mysql://synthlayer:synthlayer@localhost:3307/synthlayer_test
+TEST_MONGODB_URL ?= mongodb://synthlayer:synthlayer@localhost:27018/?authSource=admin
 
-test-db-up: ## Start Postgres + MySQL test containers
+test-db-up: ## Start Postgres + MySQL + MongoDB test containers
 	docker compose -f docker-compose.test.yml up -d --wait
 
 test-db-down: ## Stop and remove test containers
@@ -72,6 +74,18 @@ test-mysql-api: test-db-up ## Run MySQL API route integration tests
 
 test-mysql-sampler: test-db-up ## Run MySQL sampler integration tests
 	cd backend && TEST_MYSQL_URL="$(TEST_MYSQL_URL)" uv run pytest tests/connectors/test_mysql_sampler.py -v -m integration
+
+test-mongodb: test-db-up ## Run MongoDB connector integration tests
+	cd backend && TEST_MONGODB_URL="$(TEST_MONGODB_URL)" uv run pytest tests/connectors/test_mongodb_client.py -v -m integration
+
+test-mongodb-profiler: test-db-up ## Run MongoDB profiler integration tests
+	cd backend && TEST_MONGODB_URL="$(TEST_MONGODB_URL)" uv run pytest tests/connectors/test_mongodb_profiler.py -v -m integration
+
+test-mongodb-api: test-db-up ## Run MongoDB API route integration tests
+	cd backend && TEST_MONGODB_URL="$(TEST_MONGODB_URL)" uv run pytest tests/connectors/test_mongodb_api.py -v -m integration
+
+test-mongodb-sampler: test-db-up ## Run MongoDB sampler integration tests
+	cd backend && TEST_MONGODB_URL="$(TEST_MONGODB_URL)" uv run pytest tests/connectors/test_mongodb_sampler.py -v -m integration
 
 # -- CI target (clean install + all checks) --
 

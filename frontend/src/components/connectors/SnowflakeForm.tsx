@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Loader2, CheckCircle2, XCircle } from 'lucide-react';
 import type { SnowflakeCredentials, TestResult } from '../../hooks/useSnowflakeIntrospect';
-import type { ConnectorCredentials } from '../../types/api';
+import type { SaveSourceHandler } from '../../types/api';
 import { SaveSourceInline } from './SaveSourceInline';
 
 interface SnowflakeFormProps {
@@ -9,12 +9,7 @@ interface SnowflakeFormProps {
     onBrowseSchema: (creds: SnowflakeCredentials, database: string, schema: string) => void;
     isLoading: boolean;
     onTest: (creds: SnowflakeCredentials) => Promise<TestResult>;
-    onSaveSource?: (
-        name: string,
-        creds: ConnectorCredentials,
-        database: string,
-        schemaName: string,
-    ) => Promise<{ ok: boolean; message: string }>;
+    onSaveSource?: SaveSourceHandler;
 }
 
 export function SnowflakeForm({ onConnected, onBrowseSchema, isLoading, onTest, onSaveSource }: SnowflakeFormProps) {

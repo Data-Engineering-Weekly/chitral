@@ -110,6 +110,57 @@ class TestBooleanAndCategorical:
         # tail pool bounded by distinct_count
         assert len(np.unique(values.astype(str))) <= 500
 
+    def test_factory_free_text_categorical_uses_known_value_tail(self, rng):
+        """No pattern_class + incomplete freqs → residual stays in the
+        profiled name pool (never alphanumeric gibberish)."""
+        names = [f"Name{i}" for i in range(50)]
+        # Only first 10 carry explicit mass; rest of distinct_count is residual.
+        profile = make_column(
+            "full_name", "VARCHAR", total_rows=5_000, distinct_count=50,
+            top_categories=names,
+            top_category_freqs=[0.01] * 10,  # 10% head, 90% residual
+            min_length=5, max_length=12, avg_length=8.0,
+        )
+        assert profile.pattern_class is None
+        assert profile.uniqueness is None
+        gen = build_value_generator(profile, derive_rng(1, "pool"))
+        values = gen.generate(5_000, rng=rng, batch_start=0)
+        assert set(values).issubset(set(names))
+        # Head names still appear; residual draws from the same pool.
+        assert "Name0" in set(values)
+
+    def test_factory_pattern_categorical_keeps_pattern_tail(self, rng):
+        """Recognized pattern_class still synthesizes a pattern-shaped tail."""
+        profile = make_column(
+            "sku", "VARCHAR", total_rows=1_000, distinct_count=100,
+            pattern_class="digits",
+            top_categories=["10001", "10002"],
+            top_category_freqs=[0.2, 0.2],
+            min_length=5, max_length=5, avg_length=5.0,
+        )
+        gen = build_value_generator(profile, derive_rng(1, "pool"))
+        values = gen.generate(2_000, rng=rng, batch_start=0)
+        # Residual values are digit strings, not drawn only from top-2.
+        tail = [v for v in values if v not in ("10001", "10002")]
+        assert len(tail) > 0
+        assert all(isinstance(v, str) and v.isdigit() for v in tail)
+
+    def test_factory_full_categorical_pool_no_gibberish(self, rng):
+        """When the profiler supplies the full distinct set with freqs
+        summing to ~1, every draw is a real profiled value."""
+        names = [f"Person {i}" for i in range(224)]
+        freqs = [1.0 / 224] * 224
+        profile = make_column(
+            "full_name", "VARCHAR", total_rows=5_000, distinct_count=224,
+            top_categories=names,
+            top_category_freqs=freqs,
+            min_length=7, max_length=14, avg_length=10.5,
+        )
+        gen = build_value_generator(profile, derive_rng(42, "pool"))
+        values = gen.generate(2_000, rng=rng, batch_start=0)
+        assert set(values).issubset(set(names))
+        assert not any(re.fullmatch(r"[a-z0-9]{5,}", v) for v in values)
+
 
 class TestStringPatterns:
 

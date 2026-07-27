@@ -16,6 +16,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { Search, X } from 'lucide-react';
+import toast from 'react-hot-toast';
 
 import { DatasetNode } from './components/nodes/DatasetNode';
 import { MetricNode } from './components/nodes/MetricNode';
@@ -25,6 +26,7 @@ import { ContextMenu } from './components/ContextMenu/ContextMenu';
 import { ViewDetailsModal } from './components/ContextMenu/actions/ViewDetailsModal';
 import { EditMetadataModal } from './components/ContextMenu/actions/EditMetadataModal';
 import { DeleteConfirmDialog } from './components/ContextMenu/actions/DeleteConfirmDialog';
+import { NewCanvasDialog } from './components/NewCanvasDialog';
 import { ToastProvider } from './components/Toast/ToastProvider';
 import type { DatasetFormData } from './components/modals/DatasetModal';
 import { useLayout } from './hooks/useLayout';
@@ -35,6 +37,8 @@ import { SynthesisPanel } from './components/SynthesisPanel';
 import { RelationshipDialog, type ColumnPair } from './components/RelationshipDialog';
 import { RelationshipDetailsDialog } from './components/RelationshipDetailsDialog';
 import { RelationshipEdge } from './components/edges/RelationshipEdge';
+
+const API_BASE = 'http://localhost:8000/api';
 
 const nodeTypes = {
   dataset: DatasetNode,
@@ -61,6 +65,9 @@ function Flow() {
   const [isDatasetModalOpen, setIsDatasetModalOpen] = React.useState(false);
   const [isConnectorSidebarOpen, setIsConnectorSidebarOpen] = React.useState(false);
   const [isSynthesisPanelOpen, setIsSynthesisPanelOpen] = React.useState(false);
+  const [isNewCanvasDialogOpen, setIsNewCanvasDialogOpen] = React.useState(false);
+  const [isClearingCanvas, setIsClearingCanvas] = React.useState(false);
+  const [synthesisSelectionResetKey, setSynthesisSelectionResetKey] = React.useState(0);
   const [searchQuery, setSearchQuery] = React.useState('');
   const [focusFieldIndex, setFocusFieldIndex] = React.useState<number | undefined>(undefined);
   const [pendingConnection, setPendingConnection] = React.useState<Connection | null>(null);
@@ -80,6 +87,81 @@ function Flow() {
   } = useNodeActions();
 
   usePersistence(nodes, edges, setNodes, setEdges, onLayout);
+
+  const handleImportSuccess = React.useCallback(async () => {
+    try {
+      const res = await fetch('http://localhost:8000/spec');
+      if (!res.ok) {
+        throw new Error(`Failed to reload canvas (${res.status})`);
+      }
+      const data = await res.json();
+      setNodes(data.nodes ?? []);
+      setEdges(data.edges ?? []);
+      // Re-layout after React Flow picks up the new graph
+      setTimeout(() => {
+        void onLayout('RIGHT');
+      }, 100);
+    } catch (err) {
+      console.error('Failed to reload canvas after import:', err);
+      toast.error('Import succeeded, but canvas refresh failed — reload the page');
+    }
+  }, [setNodes, setEdges, onLayout]);
+
+  const handleClearCanvas = React.useCallback(async () => {
+    const canvasNodes = nodes.filter(
+      (n) => n.type === 'dataset' || n.type === 'metric',
+    );
+    if (canvasNodes.length === 0 && edges.length === 0) {
+      setIsNewCanvasDialogOpen(false);
+      toast.success('Canvas is already empty');
+      return;
+    }
+
+    setIsClearingCanvas(true);
+    try {
+      // Relationships first so we don't leave orphans after dataset deletes.
+      const deletes = [
+        ...edges.map((edge) =>
+          fetch(`${API_BASE}/relationships/${edge.id}`, { method: 'DELETE' }),
+        ),
+        ...canvasNodes.map((node) => {
+          const endpoint =
+            node.type === 'dataset'
+              ? `${API_BASE}/datasets/${node.id}`
+              : `${API_BASE}/metrics/${node.id}`;
+          return fetch(endpoint, { method: 'DELETE' });
+        }),
+      ];
+
+      const results = await Promise.allSettled(deletes);
+      const failed = results.filter(
+        (r) => r.status === 'rejected' || (r.status === 'fulfilled' && !r.value.ok),
+      ).length;
+
+      if (failed > 0 && failed === results.length) {
+        throw new Error('All deletions failed');
+      }
+
+      setNodes([]);
+      setEdges([]);
+      setSearchQuery('');
+      setSelectedEdge(null);
+      setPendingConnection(null);
+      setIsNewCanvasDialogOpen(false);
+      setSynthesisSelectionResetKey((k) => k + 1);
+
+      if (failed > 0) {
+        toast.error(`Canvas cleared with ${failed} error(s)`);
+      } else {
+        toast.success('Canvas cleared');
+      }
+    } catch (err) {
+      console.error('Failed to clear canvas:', err);
+      toast.error('Failed to clear canvas');
+    } finally {
+      setIsClearingCanvas(false);
+    }
+  }, [nodes, edges, setNodes, setEdges]);
 
   const handleCreateDataset = async (formData: DatasetFormData) => {
     try {
@@ -345,6 +427,14 @@ function Flow() {
           Auto Layout
         </button>
         <div className="w-px bg-white/10 my-1" />
+        <button
+          data-testid="new-canvas-button"
+          onClick={() => setIsNewCanvasDialogOpen(true)}
+          className="px-4 py-2 text-xs font-medium text-amber-400 hover:bg-amber-500/10 rounded-full transition-all"
+        >
+          New Canvas
+        </button>
+        <div className="w-px bg-white/10 my-1" />
         <button onClick={() => setIsDatasetModalOpen(true)} className="px-4 py-2 text-xs font-medium text-blue-400 hover:bg-blue-500/10 rounded-full transition-all">
           + Add Dataset
         </button>
@@ -357,6 +447,13 @@ function Flow() {
           Synthesize
         </button>
       </div>
+
+      <NewCanvasDialog
+        isOpen={isNewCanvasDialogOpen}
+        isLoading={isClearingCanvas}
+        onConfirm={handleClearCanvas}
+        onCancel={() => setIsNewCanvasDialogOpen(false)}
+      />
 
       {/* Dataset Creation Modal */}
       <DatasetModal
@@ -372,15 +469,14 @@ function Flow() {
       <ConnectorsSidebar
         isOpen={isConnectorSidebarOpen}
         onClose={() => setIsConnectorSidebarOpen(false)}
-        onImportSuccess={() => {
-          // usePersistence will reload nodes from backend on next tick
-        }}
+        onImportSuccess={handleImportSuccess}
       />
 
       {/* Synthesis Panel */}
       <SynthesisPanel
         isOpen={isSynthesisPanelOpen}
         onClose={() => setIsSynthesisPanelOpen(false)}
+        selectionResetKey={synthesisSelectionResetKey}
         onOpenConnectSource={() => {
           setIsSynthesisPanelOpen(false);
           setIsConnectorSidebarOpen(true);

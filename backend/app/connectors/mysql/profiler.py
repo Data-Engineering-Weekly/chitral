@@ -370,7 +370,7 @@ class MySQLProfiler(BaseProfiler):
                         f"SELECT CAST({safe} AS CHAR), COUNT(*) AS freq "
                         f"FROM {fqn} WHERE {safe} IS NOT NULL "
                         f"GROUP BY {safe} ORDER BY freq DESC "
-                        f"LIMIT {_TOP_VALUES_LIMIT}",
+                        f"LIMIT {_CATEGORICAL_MAX_DISTINCT}",
                     )
                     if freq_rows:
                         total_non_null = total_rows - p.null_count

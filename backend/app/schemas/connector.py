@@ -213,3 +213,50 @@ class MySQLImportRequest(BaseModel):
     tables: list[str]
     infer_relationships: bool = True
     min_confidence: float = Field(default=0.1, ge=0.0, le=1.0)
+
+
+# ---------------------------------------------------------------------------
+# MongoDB-specific request schemas
+# ---------------------------------------------------------------------------
+
+class MongoDBCredentials(BaseModel):
+    """MongoDB connection credentials — never persisted to disk or DB."""
+    connector_type: Literal["mongodb"] = "mongodb"
+    uri: str = Field(
+        ...,
+        description="MongoDB connection URI, e.g. mongodb+srv://user:pass@host/",
+    )
+
+
+class MongoDBTestResponse(BaseModel):
+    success: bool
+    message: str
+    databases: list[str] | None = None
+
+
+class MongoDBIntrospectRequest(BaseModel):
+    credentials: MongoDBCredentials
+    database: str
+    schema_name: str = Field(
+        default="default",
+        description="Fixed sentinel — MongoDB has no schema namespace",
+    )
+
+
+class MongoDBInferRelationshipsRequest(BaseModel):
+    credentials: MongoDBCredentials
+    database: str
+    schema_name: str = Field(default="default")
+    table_names: list[str]
+    min_confidence: float = Field(default=0.1, ge=0.0, le=1.0)
+
+
+class MongoDBImportRequest(BaseModel):
+    credentials: MongoDBCredentials
+    database: str
+    schema_name: str = Field(default="default")
+    tables: list[str]
+    # Kept for request-shape parity with SQL connectors; ignored on import
+    # because MongoDB has no foreign keys.
+    infer_relationships: bool = True
+    min_confidence: float = Field(default=0.1, ge=0.0, le=1.0)

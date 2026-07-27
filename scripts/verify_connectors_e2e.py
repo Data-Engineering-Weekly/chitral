@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""API-level verification for Postgres/MySQL connector flows."""
+"""API-level verification for Postgres/MySQL/MongoDB connector flows."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -29,6 +30,16 @@ MY_CREDS = {
     "database": "synthlayer_test",
     "ssl": False,
 }
+
+MONGO_CREDS = {
+    "connector_type": "mongodb",
+    "uri": os.environ.get(
+        "TEST_MONGODB_URL",
+        "mongodb://synthlayer:synthlayer@localhost:27018/?authSource=admin",
+    ),
+}
+MONGO_DATABASE = "synthlayer_test"
+MONGO_SCHEMA = "default"
 
 
 def req(method: str, path: str, body: dict | None = None) -> tuple[int, object]:
@@ -67,9 +78,18 @@ def cleanup_users_orders() -> None:
         req("DELETE", f"/datasets/{d['id']}")
 
 
-def verify_connector(name: str, connector: str, creds: dict, schema: str) -> bool:
+def verify_connector(
+    name: str,
+    connector: str,
+    creds: dict,
+    schema: str,
+    *,
+    database: str | None = None,
+    expect_relationships: int = 1,
+) -> bool:
     print(f"\n=== {name} ===")
     ok = True
+    database = database or creds.get("database", "")
 
     def check(label: str, passed: bool, detail: str = "") -> None:
         nonlocal ok
@@ -85,7 +105,7 @@ def verify_connector(name: str, connector: str, creds: dict, schema: str) -> boo
     status, body = req(
         "POST",
         f"/connectors/{connector}/introspect",
-        {"credentials": creds, "database": creds["database"], "schema_name": schema},
+        {"credentials": creds, "database": database, "schema_name": schema},
     )
     tables = {t["name"] for t in body} if status == 200 else set()
     check("Introspect", status == 200 and {"users", "orders"} <= tables, str(sorted(tables)))
@@ -95,20 +115,23 @@ def verify_connector(name: str, connector: str, creds: dict, schema: str) -> boo
         f"/connectors/{connector}/infer-relationships",
         {
             "credentials": creds,
-            "database": creds["database"],
+            "database": database,
             "schema_name": schema,
             "table_names": ["users", "orders"],
         },
     )
     rels = body.get("relationships", []) if status == 200 else []
-    check("Infer relationships", status == 200 and len(rels) >= 1, f"{len(rels)} inferred")
+    if expect_relationships == 0:
+        check("Infer relationships", status == 200 and len(rels) == 0, f"{len(rels)} inferred")
+    else:
+        check("Infer relationships", status == 200 and len(rels) >= 1, f"{len(rels)} inferred")
 
     status, body = req(
         "POST",
         f"/connectors/{connector}/import",
         {
             "credentials": creds,
-            "database": creds["database"],
+            "database": database,
             "schema_name": schema,
             "tables": ["users", "orders"],
             "infer_relationships": True,
@@ -116,7 +139,9 @@ def verify_connector(name: str, connector: str, creds: dict, schema: str) -> boo
     )
     check(
         "Import",
-        status == 200 and body.get("datasets_created") == 2 and body.get("relationships_created") == 1,
+        status == 200
+        and body.get("datasets_created") == 2
+        and body.get("relationships_created") == expect_relationships,
         str(body),
     )
 
@@ -128,7 +153,7 @@ def verify_connector(name: str, connector: str, creds: dict, schema: str) -> boo
             "name": source_name,
             "connector_type": connector,
             "config": creds,
-            "database": creds["database"],
+            "database": database,
             "schema_name": schema,
         },
     )
@@ -191,7 +216,15 @@ def main() -> int:
 
     pg_ok = verify_connector("PostgreSQL", "postgres", PG_CREDS, "public")
     my_ok = verify_connector("MySQL", "mysql", MY_CREDS, MY_CREDS["database"])
-    all_ok = pg_ok and my_ok
+    mongo_ok = verify_connector(
+        "MongoDB",
+        "mongodb",
+        MONGO_CREDS,
+        MONGO_SCHEMA,
+        database=MONGO_DATABASE,
+        expect_relationships=0,
+    )
+    all_ok = pg_ok and my_ok and mongo_ok
     print(f"\nOverall: {'PASS' if all_ok else 'FAIL'}")
     return 0 if all_ok else 1
 

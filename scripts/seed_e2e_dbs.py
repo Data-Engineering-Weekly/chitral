@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed Postgres + MySQL test databases for E2E verification."""
+"""Seed Postgres + MySQL + MongoDB test databases for E2E verification."""
 from __future__ import annotations
 
 import os
@@ -98,6 +98,30 @@ def seed_mysql(url: str) -> None:
     print("MySQL seeded:", url)
 
 
+def seed_mongodb(url: str) -> None:
+    from pymongo import MongoClient
+
+    client = MongoClient(url, serverSelectionTimeoutMS=10_000)
+    try:
+        db = client["synthlayer_test"]
+        db.drop_collection("users")
+        db.drop_collection("orders")
+        db["users"].insert_many([
+            {"_id": 1, "email": "a@x.com", "country": "US", "is_active": True},
+            {"_id": 2, "email": "b@x.com", "country": "DE", "is_active": False},
+            {"_id": 3, "email": "c@x.com", "country": "US", "is_active": True},
+        ])
+        db["orders"].insert_many([
+            {"_id": 1, "user_id": 1, "amount": 10.0, "status": "open"},
+            {"_id": 2, "user_id": 1, "amount": 20.0, "status": "shipped"},
+            {"_id": 3, "user_id": 1, "amount": 30.0, "status": "shipped"},
+            {"_id": 4, "user_id": 2, "amount": 5.0, "status": "open"},
+        ])
+    finally:
+        client.close()
+    print("MongoDB seeded:", url)
+
+
 if __name__ == "__main__":
     pg = os.environ.get(
         "TEST_POSTGRES_URL",
@@ -107,5 +131,10 @@ if __name__ == "__main__":
         "TEST_MYSQL_URL",
         "mysql://synthlayer:synthlayer@localhost:3307/synthlayer_test",
     )
+    mongo = os.environ.get(
+        "TEST_MONGODB_URL",
+        "mongodb://synthlayer:synthlayer@localhost:27018/?authSource=admin",
+    )
     seed_postgres(pg)
     seed_mysql(my)
+    seed_mongodb(mongo)
