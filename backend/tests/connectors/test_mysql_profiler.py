@@ -1,4 +1,5 @@
 """Tests for MySQLProfiler against a live MySQL database."""
+
 from __future__ import annotations
 
 import os
@@ -34,7 +35,6 @@ def mysql_config(mysql_url: str | None) -> MySQLConfig:
 @pytest.fixture()
 def seeded_profiler_db(mysql_config: MySQLConfig):
     conn = mysql_config.connect()
-    schema = mysql_config.database
     try:
         with conn.cursor() as cur:
             cur.execute("SET FOREIGN_KEY_CHECKS = 0")
@@ -91,12 +91,13 @@ def seeded_profiler_db(mysql_config: MySQLConfig):
 
 @pytest.mark.integration
 class TestMySQLProfilerIntegration:
-
     def test_profile_users_table(self, seeded_profiler_db: MySQLConfig):
         profiler = MySQLProfiler(seeded_profiler_db)
         schema = seeded_profiler_db.database
         profile = profiler.profile_table(
-            seeded_profiler_db.database, schema, "users",
+            seeded_profiler_db.database,
+            schema,
+            "users",
         )
         assert profile.total_rows == 3
         email = profile.get_column("email")
@@ -107,12 +108,15 @@ class TestMySQLProfilerIntegration:
         assert user_id.pk_strategy == "sequential"
 
     def test_profile_orders_numeric_and_categorical(
-        self, seeded_profiler_db: MySQLConfig,
+        self,
+        seeded_profiler_db: MySQLConfig,
     ):
         profiler = MySQLProfiler(seeded_profiler_db)
         schema = seeded_profiler_db.database
         profile = profiler.profile_table(
-            seeded_profiler_db.database, schema, "orders",
+            seeded_profiler_db.database,
+            schema,
+            "orders",
         )
         assert profile.total_rows == 4
         amount = profile.get_column("amount")
@@ -131,14 +135,18 @@ class TestMySQLProfilerIntegration:
         schema = seeded_profiler_db.database
         with pytest.raises(Exception, match="not found"):
             profiler.profile_table(
-                seeded_profiler_db.database, schema, "no_such_table",
+                seeded_profiler_db.database,
+                schema,
+                "no_such_table",
             )
 
     def test_boolean_true_rate(self, seeded_profiler_db: MySQLConfig):
         profiler = MySQLProfiler(seeded_profiler_db)
         schema = seeded_profiler_db.database
         profile = profiler.profile_table(
-            seeded_profiler_db.database, schema, "users",
+            seeded_profiler_db.database,
+            schema,
+            "users",
             column_types={"is_active": "BOOLEAN"},
         )
         active = profile.get_column("is_active")
@@ -148,7 +156,9 @@ class TestMySQLProfilerIntegration:
         profiler = MySQLProfiler(seeded_profiler_db)
         schema = seeded_profiler_db.database
         profile = profiler.profile_table(
-            seeded_profiler_db.database, schema, "users",
+            seeded_profiler_db.database,
+            schema,
+            "users",
             column_types={"signup_date": "TIMESTAMP"},
         )
         sd = profile.get_column("signup_date")
@@ -160,7 +170,9 @@ class TestMySQLProfilerIntegration:
         profiler = MySQLProfiler(seeded_profiler_db)
         schema = seeded_profiler_db.database
         profile = profiler.profile_table(
-            seeded_profiler_db.database, schema, "users",
+            seeded_profiler_db.database,
+            schema,
+            "users",
         )
         user_id = profile.get_column("user_id")
         derive_generation_hints(user_id)
@@ -169,7 +181,6 @@ class TestMySQLProfilerIntegration:
 
 @pytest.mark.integration
 class TestMySQLRelationshipProfiling:
-
     def test_fanout_distribution(self, seeded_profiler_db: MySQLConfig):
         profiler = MySQLProfiler(seeded_profiler_db)
         schema = seeded_profiler_db.database

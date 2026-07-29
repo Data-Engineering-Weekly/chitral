@@ -5,13 +5,14 @@ Uses sqlglot 29.0.1 to parse Snowflake SQL and extract column-level JOIN conditi
 Tries SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY first; falls back to
 INFORMATION_SCHEMA.QUERY_HISTORY if ACCOUNT_USAGE is not accessible.
 """
+
 from __future__ import annotations
 
 import logging
 from collections import defaultdict
 from typing import Any
 
-from app.connectors.base import BaseRelationshipInferrer, ConnectorError, InferredRelationship
+from app.connectors.base import BaseRelationshipInferrer, InferredRelationship
 from app.connectors.snowflake.client import SnowflakeConfig
 
 logger = logging.getLogger(__name__)
@@ -20,6 +21,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Internal helpers for JOIN extraction
 # ---------------------------------------------------------------------------
+
 
 def _build_alias_map(parsed: Any) -> dict[str, str]:
     """
@@ -173,6 +175,7 @@ def _extract_joins(sql: str) -> list[tuple[str, str, str, str]]:
 # SnowflakeRelationshipInferrer
 # ---------------------------------------------------------------------------
 
+
 class SnowflakeRelationshipInferrer(BaseRelationshipInferrer):
     """
     Infers table relationships by analysing Snowflake query history.
@@ -214,10 +217,13 @@ class SnowflakeRelationshipInferrer(BaseRelationshipInferrer):
             """
             try:
                 cursor = conn.cursor()
-                cursor.execute(account_usage_sql, {
-                    "database": database.upper(),
-                    "schema": schema.upper(),
-                })
+                cursor.execute(
+                    account_usage_sql,
+                    {
+                        "database": database.upper(),
+                        "schema": schema.upper(),
+                    },
+                )
                 return [row[0] for row in cursor.fetchall() if row[0]]
             except Exception as account_err:
                 logger.info(
@@ -242,15 +248,17 @@ class SnowflakeRelationshipInferrer(BaseRelationshipInferrer):
             """
             try:
                 cursor = conn.cursor()
-                cursor.execute(info_sql, {
-                    "database": database.upper(),
-                    "schema": schema.upper(),
-                })
+                cursor.execute(
+                    info_sql,
+                    {
+                        "database": database.upper(),
+                        "schema": schema.upper(),
+                    },
+                )
                 return [row[0] for row in cursor.fetchall() if row[0]]
             except Exception as info_err:
                 logger.warning(
-                    "Query history not accessible (%s). "
-                    "Relationship inference will be skipped.",
+                    "Query history not accessible (%s). Relationship inference will be skipped.",
                     info_err,
                 )
                 return []

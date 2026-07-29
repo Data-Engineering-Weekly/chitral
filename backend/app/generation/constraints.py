@@ -13,6 +13,7 @@ any drift. Datetime columns generate as ISO strings, which compare
 lexicographically in chronological order, so one code path covers numeric
 and datetime rules.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -23,12 +24,16 @@ import numpy as np
 
 @dataclass
 class OrderingRuleSpec:
-    lower: str    # actual column name as generated (original case)
+    """Ordering Rule Spec."""
+
+    lower: str  # actual column name as generated (original case)
     higher: str
 
 
 @dataclass
 class TableConstraints:
+    """Table Constraints."""
+
     ordering_rules: list[OrderingRuleSpec] = field(default_factory=list)
     composite_unique_keys: list[list[str]] = field(default_factory=list)
     discriminator_column: str | None = None
@@ -66,16 +71,15 @@ def parse_table_constraints(
             continue
         bad = next(
             (
-                p for p in (lo_plan, hi_plan)
-                if p.role in _ORDERING_INCOMPATIBLE_ROLES
-                or p.profile.uniqueness is not None
+                p
+                for p in (lo_plan, hi_plan)
+                if p.role in _ORDERING_INCOMPATIBLE_ROLES or p.profile.uniqueness is not None
             ),
             None,
         )
         if bad is not None:
             reason = (
-                f"role {bad.role}" if bad.role in _ORDERING_INCOMPATIBLE_ROLES
-                else "unique column"
+                f"role {bad.role}" if bad.role in _ORDERING_INCOMPATIBLE_ROLES else "unique column"
             )
             warnings.append(
                 f"{table}: ordering rule {lower}<={higher} skipped ({reason})",
@@ -89,8 +93,7 @@ def parse_table_constraints(
         resolved = [resolve(c) for c in group]
         if any(p is None for p in resolved):
             warnings.append(
-                f"{table}: composite unique key ({', '.join(group)}) skipped "
-                "(column not found)",
+                f"{table}: composite unique key ({', '.join(group)}) skipped (column not found)",
             )
             continue
         out.composite_unique_keys.append([p.name for p in resolved])

@@ -1,4 +1,5 @@
 """Tests for MySQLConfig and MySQLConnector."""
+
 from __future__ import annotations
 
 import os
@@ -15,7 +16,6 @@ from app.connectors.mysql.client import (
 
 
 class TestMapMySQLType:
-
     @pytest.mark.parametrize(
         ("data_type", "column_type", "expected"),
         [
@@ -38,7 +38,6 @@ class TestMapMySQLType:
 
 
 class TestMySQLConfig:
-
     def test_connect_rejects_bad_host(self):
         config = MySQLConfig(
             host="127.0.0.1",
@@ -119,7 +118,6 @@ def seeded_mysql(mysql_config: MySQLConfig):
 
 @pytest.mark.integration
 class TestMySQLConnectorIntegration:
-
     def test_connection(self, mysql_config: MySQLConfig):
         connector = MySQLConnector(mysql_config)
         assert connector.test_connection() is True
@@ -145,7 +143,9 @@ class TestMySQLConnectorIntegration:
         connector = MySQLConnector(seeded_mysql)
         schema = seeded_mysql.database
         fields = connector.describe_table(
-            seeded_mysql.database, schema, "users",
+            seeded_mysql.database,
+            schema,
+            "users",
         )
         by_name = {f.name: f for f in fields}
         assert by_name["user_id"].is_primary_key is True
@@ -159,14 +159,18 @@ class TestMySQLConnectorIntegration:
         schema = seeded_mysql.database
         with pytest.raises(ConnectorError, match="not found"):
             connector.describe_table(
-                seeded_mysql.database, schema, "no_such_table",
+                seeded_mysql.database,
+                schema,
+                "no_such_table",
             )
 
     def test_orders_fk_column(self, seeded_mysql: MySQLConfig):
         connector = MySQLConnector(seeded_mysql)
         schema = seeded_mysql.database
         fields = connector.describe_table(
-            seeded_mysql.database, schema, "orders",
+            seeded_mysql.database,
+            schema,
+            "orders",
         )
         user_id = next(f for f in fields if f.name == "user_id")
         assert user_id.data_type == "INTEGER"

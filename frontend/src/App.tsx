@@ -37,6 +37,13 @@ import { SynthesisPanel } from './components/SynthesisPanel';
 import { RelationshipDialog, type ColumnPair } from './components/RelationshipDialog';
 import { RelationshipDetailsDialog } from './components/RelationshipDetailsDialog';
 import { RelationshipEdge } from './components/edges/RelationshipEdge';
+import {
+  SOURCE_FILTER_ALL,
+  applyEdgeVisibility,
+  applyNodeVisibility,
+  buildSourceFilterOptions,
+  type SourceFilterValue,
+} from './lib/canvasSourceFilter';
 
 const API_BASE = 'http://localhost:8000/api';
 
@@ -69,10 +76,11 @@ function Flow() {
   const [isClearingCanvas, setIsClearingCanvas] = React.useState(false);
   const [synthesisSelectionResetKey, setSynthesisSelectionResetKey] = React.useState(0);
   const [searchQuery, setSearchQuery] = React.useState('');
+  const [sourceFilter, setSourceFilter] = React.useState<SourceFilterValue>(SOURCE_FILTER_ALL);
   const [focusFieldIndex, setFocusFieldIndex] = React.useState<number | undefined>(undefined);
   const [pendingConnection, setPendingConnection] = React.useState<Connection | null>(null);
   const [selectedEdge, setSelectedEdge] = React.useState<Edge | null>(null);
-  const { onLayout } = useLayout();
+  const { onLayout } = useLayout(setNodes);
   const { fitView } = useReactFlow();
   const {
     handleAction,
@@ -88,6 +96,31 @@ function Flow() {
 
   usePersistence(nodes, edges, setNodes, setEdges, onLayout);
 
+  const sourceFilterOptions = React.useMemo(
+    () => buildSourceFilterOptions(nodes),
+    [nodes],
+  );
+
+  // If the active filter's source disappears (deleted / New Canvas), fall back to All.
+  React.useEffect(() => {
+    if (sourceFilterOptions.some(o => o.value === sourceFilter)) return;
+    setSourceFilter(SOURCE_FILTER_ALL);
+    setNodes((nds) => {
+      const next = applyNodeVisibility(nds, searchQuery, SOURCE_FILTER_ALL);
+      setEdges((eds) => applyEdgeVisibility(eds, next));
+      return next;
+    });
+  }, [sourceFilterOptions, sourceFilter, searchQuery, setNodes, setEdges]);
+
+  const applyCanvasVisibility = React.useCallback(
+    (nextNodes: Node[], nextEdges: Edge[], query: string, filter: SourceFilterValue) => {
+      const visibleNodes = applyNodeVisibility(nextNodes, query, filter);
+      setNodes(visibleNodes);
+      setEdges(applyEdgeVisibility(nextEdges, visibleNodes));
+    },
+    [setNodes, setEdges],
+  );
+
   const handleImportSuccess = React.useCallback(async () => {
     try {
       const res = await fetch('http://localhost:8000/spec');
@@ -95,8 +128,9 @@ function Flow() {
         throw new Error(`Failed to reload canvas (${res.status})`);
       }
       const data = await res.json();
-      setNodes(data.nodes ?? []);
-      setEdges(data.edges ?? []);
+      const loadedNodes = (data.nodes ?? []) as Node[];
+      const loadedEdges = (data.edges ?? []) as Edge[];
+      applyCanvasVisibility(loadedNodes, loadedEdges, searchQuery, sourceFilter);
       // Re-layout after React Flow picks up the new graph
       setTimeout(() => {
         void onLayout('RIGHT');
@@ -105,7 +139,7 @@ function Flow() {
       console.error('Failed to reload canvas after import:', err);
       toast.error('Import succeeded, but canvas refresh failed — reload the page');
     }
-  }, [setNodes, setEdges, onLayout]);
+  }, [applyCanvasVisibility, searchQuery, sourceFilter, onLayout]);
 
   const handleClearCanvas = React.useCallback(async () => {
     const canvasNodes = nodes.filter(
@@ -145,6 +179,7 @@ function Flow() {
       setNodes([]);
       setEdges([]);
       setSearchQuery('');
+      setSourceFilter(SOURCE_FILTER_ALL);
       setSelectedEdge(null);
       setPendingConnection(null);
       setIsNewCanvasDialogOpen(false);
@@ -319,52 +354,37 @@ function Flow() {
     [setEdges]
   );
 
-  // Search functionality
+  // Search + source filter (composed)
   const handleSearch = React.useCallback((query: string) => {
     setSearchQuery(query);
-
-    if (!query.trim()) {
-      // Reset all nodes to visible
-      setNodes((nds) =>
-        nds.map((node) => ({
-          ...node,
-          hidden: false,
-        }))
-      );
-      return;
+    setNodes((nds) => {
+      const next = applyNodeVisibility(nds, query, sourceFilter);
+      setEdges((eds) => applyEdgeVisibility(eds, next));
+      return next;
+    });
+    if (query.trim()) {
+      setTimeout(() => fitView({ duration: 300 }), 100);
     }
-
-    const lowerQuery = query.toLowerCase();
-    setNodes((nds) =>
-      nds.map((node) => {
-        const data = node.data as Record<string, string | undefined>;
-        const label = (data.label ?? '').toLowerCase();
-        const type = (data.type ?? '').toLowerCase();
-        const description = (data.description ?? '').toLowerCase();
-        const matches = label.includes(lowerQuery) ||
-          type.includes(lowerQuery) ||
-          description.includes(lowerQuery);
-
-        return {
-          ...node,
-          hidden: !matches,
-        };
-      })
-    );
-
-    // Fit view to show matching nodes
-    setTimeout(() => fitView({ duration: 300 }), 100);
-  }, [setNodes, fitView]);
+  }, [setNodes, setEdges, sourceFilter, fitView]);
 
   const clearSearch = React.useCallback(() => {
     setSearchQuery('');
-    setNodes((nds) =>
-      nds.map((node) => ({
-        ...node,
-        hidden: false,
-      }))
-    );
-  }, [setNodes]);
+    setNodes((nds) => {
+      const next = applyNodeVisibility(nds, '', sourceFilter);
+      setEdges((eds) => applyEdgeVisibility(eds, next));
+      return next;
+    });
+  }, [setNodes, setEdges, sourceFilter]);
+
+  const handleSourceFilterChange = React.useCallback((value: SourceFilterValue) => {
+    setSourceFilter(value);
+    setNodes((nds) => {
+      const next = applyNodeVisibility(nds, searchQuery, value);
+      setEdges((eds) => applyEdgeVisibility(eds, next));
+      return next;
+    });
+    setTimeout(() => fitView({ duration: 300 }), 100);
+  }, [setNodes, setEdges, searchQuery, fitView]);
 
   return (
     <div data-testid="canvas-root" className="w-screen h-screen bg-zinc-950 relative">
@@ -395,8 +415,8 @@ function Flow() {
       {/* Breadcrumb Navigation */}
       <Breadcrumb />
 
-      {/* Search Bar - Top Right */}
-      <div className="absolute top-6 right-6 z-10 w-80">
+      {/* Search + source filter - Top Right */}
+      <div className="absolute top-6 right-6 z-10 w-80 space-y-2">
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />
           <input
@@ -415,9 +435,25 @@ function Flow() {
             </button>
           )}
         </div>
-        {searchQuery && (
-          <div className="mt-2 px-3 py-1.5 bg-zinc-900/80 backdrop-blur border border-white/10 rounded-lg text-xs text-zinc-400">
-            {nodes.filter(n => !n.hidden).length} result(s) found
+        {sourceFilterOptions.length > 1 && (
+          <select
+            data-testid="source-filter"
+            value={sourceFilter}
+            onChange={(e) => handleSourceFilterChange(e.target.value as SourceFilterValue)}
+            className="w-full px-3 py-2 bg-zinc-900/80 backdrop-blur border border-white/10 rounded-lg text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 transition-all"
+            title="Filter canvas by data source"
+          >
+            {sourceFilterOptions.map(opt => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        )}
+        {(searchQuery || sourceFilter !== SOURCE_FILTER_ALL) && (
+          <div className="px-3 py-1.5 bg-zinc-900/80 backdrop-blur border border-white/10 rounded-lg text-xs text-zinc-400">
+            {nodes.filter(n => !n.hidden).length} visible
+            {searchQuery ? ' result(s)' : ' node(s)'}
           </div>
         )}
       </div>

@@ -4,6 +4,7 @@ Owned by the profile-driven engine; kept separate so any future
 BaseSynthesizer implementation orders tables and resolves join columns
 identically.
 """
+
 from __future__ import annotations
 
 import logging
@@ -18,9 +19,9 @@ logger = logging.getLogger(__name__)
 
 
 def topological_sort(
-    datasets: "list[Dataset]",
-    relationships: "list[Relationship]",
-) -> "list[Dataset]":
+    datasets: list[Dataset],
+    relationships: list[Relationship],
+) -> list[Dataset]:
     """Return datasets in topological order (parents before children).
 
     Kahn's algorithm; falls back to the original order if a cycle is
@@ -69,14 +70,10 @@ def resolve_join_columns(rel: Any) -> tuple[str, str]:
         return "", ""
 
     parent_col = (
-        parse_handle_column(rel.source_handle or "")
-        or getattr(rel, "source_column", None)
-        or ""
+        parse_handle_column(rel.source_handle or "") or getattr(rel, "source_column", None) or ""
     )
     child_col = (
-        parse_handle_column(rel.target_handle or "")
-        or getattr(rel, "target_column", None)
-        or ""
+        parse_handle_column(rel.target_handle or "") or getattr(rel, "target_column", None) or ""
     )
     return parent_col, child_col
 

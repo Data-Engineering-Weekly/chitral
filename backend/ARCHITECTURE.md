@@ -117,7 +117,7 @@ Five routers, all mounted under `/api`:
 | `relationships.py` | `/relationships` | `POST`, `GET` (list), `DELETE /{id}` |
 | `connectors.py` | `/connectors` | `POST /snowflake/test\|introspect\|infer-relationships\|import`, `POST /sqlite/test\|introspect\|import` |
 | `synthetic.py` | `/synthetic` | `POST /generate` (→ 202), `GET /jobs/{id}`, `GET /jobs/{id}/download` |
-| `datasources.py` | `/datasources` | Saved connections with a `role` — `source` (real data, profiled) or `sink` (synthetic data destination): CRUD + `POST /{id}/test\|introspect\|import` (credentials stored in the app DB, used server-side only — never returned by any API) |
+| `datasources.py` | `/datasources` | Saved connections with a `role` — `source` (real data, profiled) or `sink` (synthetic data destination): CRUD + `POST /{id}/test\|introspect\|import` (credentials Fernet-encrypted in the app DB, decrypted server-side only — never returned by any API) |
 
 Additional endpoints in `main.py`:
 - `GET /health` — health check

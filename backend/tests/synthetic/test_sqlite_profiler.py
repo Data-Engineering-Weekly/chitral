@@ -2,6 +2,7 @@
 Tests for SQLiteProfiler — verifies aggregate profiling against an in-memory
 SQLite database produces correct ColumnProfile / TableProfile objects.
 """
+
 from __future__ import annotations
 
 import json
@@ -29,19 +30,20 @@ def sample_db(tmp_path):
         )
     """)
     rows = [
-        (1, 100, 29.99, "shipped",    "2024-01-15", "rush order"),
-        (2, 101, 49.50, "pending",    "2024-02-10", None),
-        (3, 100, 12.00, "shipped",    "2024-03-01", None),
-        (4, 102, 99.99, "delivered",  "2024-03-15", "fragile"),
-        (5, 103, 5.00,  "shipped",    "2024-04-01", None),
-        (6, 101, 75.25, "cancelled",  "2024-04-20", None),
-        (7, 104, 33.33, "shipped",    "2024-05-05", "gift wrap"),
-        (8, 100, 18.00, "pending",    "2024-06-01", None),
+        (1, 100, 29.99, "shipped", "2024-01-15", "rush order"),
+        (2, 101, 49.50, "pending", "2024-02-10", None),
+        (3, 100, 12.00, "shipped", "2024-03-01", None),
+        (4, 102, 99.99, "delivered", "2024-03-15", "fragile"),
+        (5, 103, 5.00, "shipped", "2024-04-01", None),
+        (6, 101, 75.25, "cancelled", "2024-04-20", None),
+        (7, 104, 33.33, "shipped", "2024-05-05", "gift wrap"),
+        (8, 100, 18.00, "pending", "2024-06-01", None),
         (9, 105, 200.00, "delivered", "2024-07-10", None),
-        (10, 106, 44.44, "shipped",   "2024-08-15", "expedited"),
+        (10, 106, 44.44, "shipped", "2024-08-15", "expedited"),
     ]
     conn.executemany(
-        "INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?)", rows,
+        "INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?)",
+        rows,
     )
     conn.commit()
     conn.close()
@@ -101,11 +103,13 @@ def json_db(tmp_path):
         )
     """)
     for i in range(100):
-        payload = json.dumps({
-            "event_type": ["click", "view", "purchase"][i % 3],
-            "amount": round(10.0 + i * 0.5, 2),
-            "metadata": {"source": ["web", "mobile", "api"][i % 3]},
-        })
+        payload = json.dumps(
+            {
+                "event_type": ["click", "view", "purchase"][i % 3],
+                "amount": round(10.0 + i * 0.5, 2),
+                "metadata": {"source": ["web", "mobile", "api"][i % 3]},
+            }
+        )
         conn.execute("INSERT INTO events VALUES (?, ?)", (i, payload))
 
     conn.execute("""
@@ -177,7 +181,9 @@ class TestSQLiteProfiler:
     def test_numerical_stats(self, sample_db):
         profiler = SQLiteProfiler(sample_db)
         profile = profiler.profile_table(
-            "main", "main", "orders",
+            "main",
+            "main",
+            "orders",
             column_types={"amount": "FLOAT"},
         )
 

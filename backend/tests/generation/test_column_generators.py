@@ -1,4 +1,5 @@
 """Statistical assertions on column generators (100k samples)."""
+
 from __future__ import annotations
 
 import re
@@ -29,7 +30,6 @@ def rng():
 
 
 class TestNumericQuantile:
-
     def test_quantiles_within_tolerance(self, rng):
         quantiles = linear_quantiles(0.0, 1000.0)
         gen = NumericQuantileGenerator(quantiles, is_integer=False)
@@ -57,10 +57,10 @@ class TestNumericQuantile:
 
 
 class TestDatetime:
-
     def test_timestamp_format_and_range(self, rng):
         gen = DatetimeGenerator(
-            linear_quantiles(1672531200.0, 1704067200.0), "TIMESTAMP",
+            linear_quantiles(1672531200.0, 1704067200.0),
+            "TIMESTAMP",
         )
         values = gen.generate(1000, rng=rng)
         assert all(re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$", v) for v in values)
@@ -68,14 +68,14 @@ class TestDatetime:
 
     def test_date_format(self, rng):
         gen = DatetimeGenerator(
-            linear_quantiles(1672531200.0, 1704067200.0), "DATE",
+            linear_quantiles(1672531200.0, 1704067200.0),
+            "DATE",
         )
         values = gen.generate(1000, rng=rng)
         assert all(re.match(r"^\d{4}-\d{2}-\d{2}$", v) for v in values)
 
 
 class TestBooleanAndCategorical:
-
     def test_true_rate(self, rng):
         values = BooleanGenerator(0.7).generate(N, rng=rng)
         assert values.mean() == pytest.approx(0.7, abs=0.01)
@@ -99,7 +99,7 @@ class TestBooleanAndCategorical:
         tail_gen = StringPatternGenerator(None, 5, 10, 7.0)
         gen = CategoricalGenerator(
             top_values=["x", "y"],
-            top_freqs=[0.4, 0.3],          # 30% residual mass
+            top_freqs=[0.4, 0.3],  # 30% residual mass
             distinct_count=500,
             tail_generator=tail_gen,
             pool_rng=derive_rng(1, "pool"),
@@ -116,10 +116,15 @@ class TestBooleanAndCategorical:
         names = [f"Name{i}" for i in range(50)]
         # Only first 10 carry explicit mass; rest of distinct_count is residual.
         profile = make_column(
-            "full_name", "VARCHAR", total_rows=5_000, distinct_count=50,
+            "full_name",
+            "VARCHAR",
+            total_rows=5_000,
+            distinct_count=50,
             top_categories=names,
             top_category_freqs=[0.01] * 10,  # 10% head, 90% residual
-            min_length=5, max_length=12, avg_length=8.0,
+            min_length=5,
+            max_length=12,
+            avg_length=8.0,
         )
         assert profile.pattern_class is None
         assert profile.uniqueness is None
@@ -132,11 +137,16 @@ class TestBooleanAndCategorical:
     def test_factory_pattern_categorical_keeps_pattern_tail(self, rng):
         """Recognized pattern_class still synthesizes a pattern-shaped tail."""
         profile = make_column(
-            "sku", "VARCHAR", total_rows=1_000, distinct_count=100,
+            "sku",
+            "VARCHAR",
+            total_rows=1_000,
+            distinct_count=100,
             pattern_class="digits",
             top_categories=["10001", "10002"],
             top_category_freqs=[0.2, 0.2],
-            min_length=5, max_length=5, avg_length=5.0,
+            min_length=5,
+            max_length=5,
+            avg_length=5.0,
         )
         gen = build_value_generator(profile, derive_rng(1, "pool"))
         values = gen.generate(2_000, rng=rng, batch_start=0)
@@ -151,10 +161,15 @@ class TestBooleanAndCategorical:
         names = [f"Person {i}" for i in range(224)]
         freqs = [1.0 / 224] * 224
         profile = make_column(
-            "full_name", "VARCHAR", total_rows=5_000, distinct_count=224,
+            "full_name",
+            "VARCHAR",
+            total_rows=5_000,
+            distinct_count=224,
             top_categories=names,
             top_category_freqs=freqs,
-            min_length=7, max_length=14, avg_length=10.5,
+            min_length=7,
+            max_length=14,
+            avg_length=10.5,
         )
         gen = build_value_generator(profile, derive_rng(42, "pool"))
         values = gen.generate(2_000, rng=rng, batch_start=0)
@@ -163,7 +178,6 @@ class TestBooleanAndCategorical:
 
 
 class TestStringPatterns:
-
     def test_uuid_shape(self, rng):
         gen = StringPatternGenerator("uuid", 36, 36, 36.0)
         values = gen.generate(1000, rng=rng)
@@ -192,10 +206,10 @@ class TestStringPatterns:
 
 
 class TestUniqueByConstruction:
-
     def test_stratified_unique_floats(self):
         gen = StratifiedUniqueNumericGenerator(
-            linear_quantiles(0.0, 1000.0), total_rows=50_000,
+            linear_quantiles(0.0, 1000.0),
+            total_rows=50_000,
         )
         parts = []
         for batch_idx, start in enumerate(range(0, 50_000, 10_000)):
@@ -206,16 +220,29 @@ class TestUniqueByConstruction:
         # distribution shape preserved
         gen_q = np.quantile(values, PERCENTILE_GRID)
         np.testing.assert_allclose(
-            gen_q, linear_quantiles(0.0, 1000.0), atol=1000 * 0.02,
+            gen_q,
+            linear_quantiles(0.0, 1000.0),
+            atol=1000 * 0.02,
         )
 
     def test_small_unique_pool_keeps_real_values(self):
         """Tiny fully-profiled unique dimension columns (e.g. 8 channel
         names) emit a permutation of the REAL values, not alnum noise."""
-        names = ["Paid Search", "Paid Social", "Display", "Email",
-                 "Organic Social", "Affiliate", "Content / SEO", "Retargeting"]
+        names = [
+            "Paid Search",
+            "Paid Social",
+            "Display",
+            "Email",
+            "Organic Social",
+            "Affiliate",
+            "Content / SEO",
+            "Retargeting",
+        ]
         profile = make_column(
-            "channel_name", "VARCHAR", total_rows=8, distinct_count=8,
+            "channel_name",
+            "VARCHAR",
+            total_rows=8,
+            distinct_count=8,
             top_categories=list(names),
             top_category_freqs=[1 / 8] * 8,
         )
@@ -229,8 +256,13 @@ class TestUniqueByConstruction:
 
     def test_unique_string_column_via_factory(self):
         profile = make_column(
-            "code", "VARCHAR", total_rows=20_000, distinct_count=20_000,
-            min_length=8, max_length=12, avg_length=10.0,
+            "code",
+            "VARCHAR",
+            total_rows=20_000,
+            distinct_count=20_000,
+            min_length=8,
+            max_length=12,
+            avg_length=10.0,
         )
         assert profile.uniqueness == "statistical"
         gen = build_value_generator(profile, derive_rng(1, "pool"))
@@ -241,11 +273,12 @@ class TestUniqueByConstruction:
 
 
 class TestFactory:
-
     def test_null_free_generators(self, rng):
         """Generators never emit nulls — null injection is the engine's job."""
         profile = make_column(
-            "amount", "FLOAT", null_rate=0.5,
+            "amount",
+            "FLOAT",
+            null_rate=0.5,
             quantiles=linear_quantiles(0, 100),
         )
         gen = build_value_generator(profile, derive_rng(1, "pool"))

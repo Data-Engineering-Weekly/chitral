@@ -38,17 +38,20 @@ Test coverage:
         ✓ Schema prefix stripped correctly (PUBLIC.ORDERS → ORDERS)
         ✓ Case insensitivity (orders vs ORDERS vs Orders)
 """
-import sys
+
 import os
-from unittest.mock import MagicMock, patch
+import sys
+from unittest.mock import MagicMock
+
 import pytest
 
 # Make sure backend app is importable when tests run from the backend/ directory
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 try:
-    from app.connectors.snowflake.inferrer import _extract_joins, SnowflakeRelationshipInferrer
     from app.connectors.snowflake.client import SnowflakeConfig
+    from app.connectors.snowflake.inferrer import SnowflakeRelationshipInferrer, _extract_joins
+
     SQLGLOT_AVAILABLE = True
 except ImportError:
     SQLGLOT_AVAILABLE = False
@@ -62,6 +65,7 @@ pytestmark = pytest.mark.skipif(
 # ===========================================================================
 # Helpers
 # ===========================================================================
+
 
 def joins_as_pairs(result: list[tuple]) -> set[frozenset]:
     """Convert join list to order-independent pair set for easy assertion."""
@@ -82,8 +86,8 @@ def _make_inferrer() -> SnowflakeRelationshipInferrer:
 # _extract_joins — basic cases
 # ===========================================================================
 
-class TestExtractJoinsBasic:
 
+class TestExtractJoinsBasic:
     def test_simple_join(self):
         sql = "SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id"
         result = _extract_joins(sql)
@@ -144,13 +148,13 @@ class TestExtractJoinsBasic:
 # _extract_joins — alias resolution
 # ===========================================================================
 
-class TestExtractJoinsAliases:
 
+class TestExtractJoinsAliases:
     def test_single_char_aliases(self):
         sql = "SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id"
         result = _extract_joins(sql)
         # Must resolve aliases — NOT return ('O', ..., 'C', ...)
-        for lt, lc, rt, rc in result:
+        for lt, _lc, rt, _rc in result:
             assert lt not in ("O", "C"), f"Alias not resolved: {lt}"
             assert rt not in ("O", "C"), f"Alias not resolved: {rt}"
         assert ("ORDERS", "CUSTOMER_ID", "CUSTOMERS", "ID") in result
@@ -180,8 +184,8 @@ class TestExtractJoinsAliases:
 # _extract_joins — compound ON clauses
 # ===========================================================================
 
-class TestExtractJoinsCompoundON:
 
+class TestExtractJoinsCompoundON:
     def test_compound_and_condition(self):
         sql = """
             SELECT *
@@ -234,8 +238,8 @@ class TestExtractJoinsCompoundON:
 # _extract_joins — USING clause
 # ===========================================================================
 
-class TestExtractJoinsUsing:
 
+class TestExtractJoinsUsing:
     def test_using_simple(self):
         sql = "SELECT * FROM orders JOIN customers USING (customer_id)"
         result = _extract_joins(sql)
@@ -251,8 +255,8 @@ class TestExtractJoinsUsing:
 # _extract_joins — CTEs and subqueries
 # ===========================================================================
 
-class TestExtractJoinsCTEsAndSubqueries:
 
+class TestExtractJoinsCTEsAndSubqueries:
     def test_join_inside_cte_body(self):
         """Joins inside the CTE definition are extracted."""
         sql = """
@@ -366,7 +370,7 @@ class TestExtractJoinsCTEsAndSubqueries:
         """
         result = _extract_joins(sql)
         assert len(result) == 1
-        lt, lc, rt, rc = result[0]
+        lt, _lc, rt, _rc = result[0]
         assert lt == "EMPLOYEES"
         assert rt == "EMPLOYEES"
 
@@ -390,6 +394,7 @@ class TestExtractJoinsCTEsAndSubqueries:
 # infer_relationships — unit tests (mocked fetch_query_logs)
 # ===========================================================================
 
+
 class TestInferRelationships:
     """Unit tests for infer_relationships using mocked query logs."""
 
@@ -408,8 +413,7 @@ class TestInferRelationships:
         sql = "SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id"
         inferrer = self._inferrer_with_logs([sql, sql, "SELECT 1"])
         result = inferrer.infer_relationships(
-            "DB", "PUBLIC", ["orders", "customers"],
-            min_confidence=0.0
+            "DB", "PUBLIC", ["orders", "customers"], min_confidence=0.0
         )
         assert len(result) == 1
         assert result[0].sample_query_count == 2
@@ -422,14 +426,12 @@ class TestInferRelationships:
         inferrer = self._inferrer_with_logs(logs)
         # Exactly at threshold
         result = inferrer.infer_relationships(
-            "DB", "PUBLIC", ["orders", "customers"],
-            min_confidence=0.1
+            "DB", "PUBLIC", ["orders", "customers"], min_confidence=0.1
         )
         assert len(result) == 1
         # Below threshold
         result2 = inferrer.infer_relationships(
-            "DB", "PUBLIC", ["orders", "customers"],
-            min_confidence=0.2
+            "DB", "PUBLIC", ["orders", "customers"], min_confidence=0.2
         )
         assert result2 == []
 
@@ -444,8 +446,7 @@ class TestInferRelationships:
         # Both JOINs reference {orders, customers} but different columns
         inferrer = self._inferrer_with_logs([sql])
         result = inferrer.infer_relationships(
-            "DB", "PUBLIC", ["orders", "customers"],
-            min_confidence=0.0
+            "DB", "PUBLIC", ["orders", "customers"], min_confidence=0.0
         )
         # Both distinct column pairs should appear; each counted once per query
         assert len(result) >= 1
@@ -454,8 +455,10 @@ class TestInferRelationships:
         sql = "SELECT * FROM orders o JOIN unknown_table u ON o.id = u.order_id"
         inferrer = self._inferrer_with_logs([sql])
         result = inferrer.infer_relationships(
-            "DB", "PUBLIC", ["orders"],  # unknown_table not in list
-            min_confidence=0.0
+            "DB",
+            "PUBLIC",
+            ["orders"],  # unknown_table not in list
+            min_confidence=0.0,
         )
         assert result == []
 
@@ -469,8 +472,7 @@ class TestInferRelationships:
         # ab appears 3x, ba appears 1x → same pair key, ab wins (confidence = 3/4)
         inferrer = self._inferrer_with_logs([ab_sql, ab_sql, ab_sql, ba_sql])
         result = inferrer.infer_relationships(
-            "DB", "PUBLIC", ["orders", "customers"],
-            min_confidence=0.0
+            "DB", "PUBLIC", ["orders", "customers"], min_confidence=0.0
         )
         assert len(result) == 1
         assert result[0].confidence == round(3 / 4, 4)
@@ -480,8 +482,7 @@ class TestInferRelationships:
         sql = "SELECT * FROM PUBLIC.ORDERS o JOIN PUBLIC.CUSTOMERS c ON o.cid = c.id"
         inferrer = self._inferrer_with_logs([sql])
         result = inferrer.infer_relationships(
-            "DB", "PUBLIC", ["ORDERS", "CUSTOMERS"],
-            min_confidence=0.0
+            "DB", "PUBLIC", ["ORDERS", "CUSTOMERS"], min_confidence=0.0
         )
         # Depends on whether sqlglot includes schema in table name; verify no crash
         assert isinstance(result, list)
@@ -490,8 +491,10 @@ class TestInferRelationships:
         sql = "SELECT * FROM Orders o JOIN Customers c ON o.cid = c.id"
         inferrer = self._inferrer_with_logs([sql])
         result = inferrer.infer_relationships(
-            "DB", "PUBLIC", ["orders", "customers"],  # lowercase in import list
-            min_confidence=0.0
+            "DB",
+            "PUBLIC",
+            ["orders", "customers"],  # lowercase in import list
+            min_confidence=0.0,
         )
         assert len(result) >= 1
 
@@ -503,8 +506,7 @@ class TestInferRelationships:
         logs = [sql1, sql1, sql1, sql2]
         inferrer = self._inferrer_with_logs(logs)
         result = inferrer.infer_relationships(
-            "DB", "PUBLIC", ["orders", "customers", "products"],
-            min_confidence=0.0
+            "DB", "PUBLIC", ["orders", "customers", "products"], min_confidence=0.0
         )
         confidences = [r.confidence for r in result]
         assert confidences == sorted(confidences, reverse=True)
@@ -520,14 +522,10 @@ class TestInferRelationships:
         """
         inferrer = self._inferrer_with_logs([sql])
         result = inferrer.infer_relationships(
-            "DB", "PUBLIC", ["orders", "customers"],
-            min_confidence=0.0
+            "DB", "PUBLIC", ["orders", "customers"], min_confidence=0.0
         )
         assert len(result) >= 1
-        assert any(
-            {r.source_table, r.target_table} == {"ORDERS", "CUSTOMERS"}
-            for r in result
-        )
+        assert any({r.source_table, r.target_table} == {"ORDERS", "CUSTOMERS"} for r in result)
 
     def test_compound_join_condition_produces_multiple_edges(self):
         sql = """
@@ -537,8 +535,7 @@ class TestInferRelationships:
         """
         inferrer = self._inferrer_with_logs([sql])
         result = inferrer.infer_relationships(
-            "DB", "PUBLIC", ["orders", "line_items"],
-            min_confidence=0.0
+            "DB", "PUBLIC", ["orders", "line_items"], min_confidence=0.0
         )
         # Two join conditions → two potential relationships
         assert len(result) >= 1
@@ -548,11 +545,7 @@ class TestInferRelationships:
         sql = "SELECT * FROM orders o JOIN customers c ON o.cid = c.id"
         inferrer = self._inferrer_with_logs([sql])
         result = inferrer.infer_relationships(
-            "DB", "PUBLIC", ["orders", "customers"],
-            min_confidence=0.0
+            "DB", "PUBLIC", ["orders", "customers"], min_confidence=0.0
         )
         assert len(result) >= 1
-        assert any(
-            {r.source_table, r.target_table} == {"ORDERS", "CUSTOMERS"}
-            for r in result
-        )
+        assert any({r.source_table, r.target_table} == {"ORDERS", "CUSTOMERS"} for r in result)

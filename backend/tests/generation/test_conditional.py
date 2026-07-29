@@ -1,9 +1,9 @@
 """F4: conditional profiling + generation on a discriminator column."""
+
 from __future__ import annotations
 
 import sqlite3
 
-import numpy as np
 import pandas as pd
 import pytest
 
@@ -17,10 +17,10 @@ from app.generation.engine import ProfileSynthesizer
 
 from .conftest import FakeDataset, FakeField, linear_quantiles, make_column
 
-
 # ---------------------------------------------------------------------------
 # Profiler: grouped stats against a real SQLite database
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture(scope="module")
 def grouped_db(tmp_path_factory) -> str:
@@ -35,10 +35,12 @@ def grouped_db(tmp_path_factory) -> str:
     rows = []
     oid = 1
     state = 99
+
     def lcg():
         nonlocal state
-        state = (state * 1103515245 + 12345) % (2 ** 31)
-        return state / (2 ** 31)
+        state = (state * 1103515245 + 12345) % (2**31)
+        return state / (2**31)
+
     specs = {
         # status: (count, amount_lo, amount_hi, hot_priority, expedited_rate)
         "open": (4000, 10.0, 100.0, "low", 0.1),
@@ -47,12 +49,15 @@ def grouped_db(tmp_path_factory) -> str:
     }
     for status, (count, lo, hi, hot, exp_rate) in specs.items():
         for _ in range(count):
-            rows.append((
-                oid, status,
-                round(lo + lcg() * (hi - lo), 2),
-                hot if lcg() < 0.8 else "other",
-                1 if lcg() < exp_rate else 0,
-            ))
+            rows.append(
+                (
+                    oid,
+                    status,
+                    round(lo + lcg() * (hi - lo), 2),
+                    hot if lcg() < 0.8 else "other",
+                    1 if lcg() < exp_rate else 0,
+                )
+            )
             oid += 1
     conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?)", rows)
     conn.commit()
@@ -64,22 +69,24 @@ def grouped_db(tmp_path_factory) -> str:
 def grouped_profile(grouped_db) -> TableProfile:
     class Cfg:
         db_path = grouped_db
+
     return SQLiteProfiler(Cfg()).profile_table(
-        "main", "main", "orders",
+        "main",
+        "main",
+        "orders",
         column_types={"expedited": "BOOLEAN"},
         discriminator_column="status",
     )
 
 
 class TestSqliteGroupedProfiling:
-
     def test_discriminator_groups_and_freqs(self, grouped_profile):
         disc = grouped_profile.discriminator
         assert disc is not None
         assert disc.column == "status"
         assert set(disc.groups) == {"open", "shipped", "returned"}
         assert not disc.collapsed
-        by_group = dict(zip(disc.groups, disc.group_freqs))
+        by_group = dict(zip(disc.groups, disc.group_freqs, strict=False))
         assert by_group["open"] == pytest.approx(0.4, abs=0.01)
 
     def test_per_group_numeric_quantiles(self, grouped_profile):
@@ -94,7 +101,7 @@ class TestSqliteGroupedProfiling:
     def test_per_group_categorical_freqs(self, grouped_profile):
         priority = grouped_profile.get_column("priority")
         gs = priority.group_stats["returned"]
-        freqs = dict(zip(gs.top_categories, gs.top_category_freqs))
+        freqs = dict(zip(gs.top_categories, gs.top_category_freqs, strict=False))
         assert freqs.get("high", 0) == pytest.approx(0.8, abs=0.03)
 
     def test_per_group_true_rates(self, grouped_profile):
@@ -105,8 +112,12 @@ class TestSqliteGroupedProfiling:
     def test_unique_discriminator_disabled(self, grouped_db):
         class Cfg:
             db_path = grouped_db
+
         profile = SQLiteProfiler(Cfg()).profile_table(
-            "main", "main", "orders", discriminator_column="order_id",
+            "main",
+            "main",
+            "orders",
+            discriminator_column="order_id",
         )
         assert profile.discriminator is None
         assert any("unique" in w for w in profile.profiling_warnings)
@@ -114,15 +125,18 @@ class TestSqliteGroupedProfiling:
     def test_missing_discriminator_disabled(self, grouped_db):
         class Cfg:
             db_path = grouped_db
+
         profile = SQLiteProfiler(Cfg()).profile_table(
-            "main", "main", "orders", discriminator_column="nope",
+            "main",
+            "main",
+            "orders",
+            discriminator_column="nope",
         )
         assert profile.discriminator is None
         assert any("not found" in w for w in profile.profiling_warnings)
 
 
 class TestGroupCollapse:
-
     def test_more_than_20_groups_collapse_to_other(self, tmp_path):
         many_db = str(tmp_path / "many.db")
         conn = sqlite3.connect(many_db)
@@ -139,8 +153,12 @@ class TestGroupCollapse:
 
         class Cfg:
             db_path = many_db
+
         profile = SQLiteProfiler(Cfg()).profile_table(
-            "main", "main", "t", discriminator_column="code",
+            "main",
+            "main",
+            "t",
+            discriminator_column="code",
         )
         disc = profile.discriminator
         assert disc is not None and disc.collapsed
@@ -153,55 +171,78 @@ class TestGroupCollapse:
 # Engine: conditional generation from hand-built group stats
 # ---------------------------------------------------------------------------
 
+
 def _conditioned_fixture(n=30_000):
     from app.connectors.snowflake.profiler import DiscriminatorProfile
 
     status = make_column(
-        "status", "VARCHAR", n, distinct_count=3,
+        "status",
+        "VARCHAR",
+        n,
+        distinct_count=3,
         top_categories=["open", "shipped", "returned"],
         top_category_freqs=[0.4, 0.3, 0.3],
     )
     amount = make_column(
-        "amount", "FLOAT", n, distinct_count=n // 2,
-        min_value=10.0, max_value=1000.0,
+        "amount",
+        "FLOAT",
+        n,
+        distinct_count=n // 2,
+        min_value=10.0,
+        max_value=1000.0,
         quantiles=linear_quantiles(10.0, 1000.0),
     )
     amount.group_stats = {
         "open": GroupStats(quantiles=linear_quantiles(10.0, 100.0)),
         "shipped": GroupStats(quantiles=linear_quantiles(200.0, 400.0)),
         "returned": GroupStats(
-            quantiles=linear_quantiles(800.0, 1000.0), null_rate=0.2,
+            quantiles=linear_quantiles(800.0, 1000.0),
+            null_rate=0.2,
         ),
     }
     pk = make_column(
-        "order_id", "INTEGER", n, distinct_count=n,
-        min_value=1.0, max_value=float(n),
-        quantiles=linear_quantiles(1, n), is_integer=True,
+        "order_id",
+        "INTEGER",
+        n,
+        distinct_count=n,
+        min_value=1.0,
+        max_value=float(n),
+        quantiles=linear_quantiles(1, n),
+        is_integer=True,
     )
     profile = TableProfile("orders", "S", "D", n, [pk, status, amount])
     profile.discriminator = DiscriminatorProfile(
-        column="status", groups=["open", "shipped", "returned"],
+        column="status",
+        groups=["open", "shipped", "returned"],
         group_freqs=[0.4, 0.3, 0.3],
     )
-    datasets = [FakeDataset("ds-o", "orders", [
-        FakeField("order_id", "INTEGER", is_primary_key=True),
-        FakeField("status", "VARCHAR"),
-        FakeField("amount", "FLOAT"),
-    ])]
+    datasets = [
+        FakeDataset(
+            "ds-o",
+            "orders",
+            [
+                FakeField("order_id", "INTEGER", is_primary_key=True),
+                FakeField("status", "VARCHAR"),
+                FakeField("amount", "FLOAT"),
+            ],
+        )
+    ]
     return datasets, [profile]
 
 
 def _run_conditioned(seed=42, n=30_000):
     datasets, profiles = _conditioned_fixture(n)
     synth = ProfileSynthesizer(
-        datasets=datasets, relationships=[], profiles=profiles, seed=seed,
+        datasets=datasets,
+        relationships=[],
+        profiles=profiles,
+        seed=seed,
     )
     synth.train([])
     return synth.generate()
 
 
 class TestConditionalGeneration:
-
     def test_row_coherent_group_separation(self):
         df = _run_conditioned().tables["orders"]
         by_status = df.groupby("status")["amount"]
@@ -217,8 +258,7 @@ class TestConditionalGeneration:
 
     def test_per_group_null_rates(self):
         df = _run_conditioned().tables["orders"]
-        null_by_status = df.assign(is_null=df["amount"].isna()) \
-            .groupby("status")["is_null"].mean()
+        null_by_status = df.assign(is_null=df["amount"].isna()).groupby("status")["is_null"].mean()
         assert null_by_status["returned"] == pytest.approx(0.2, abs=0.03)
         assert null_by_status["open"] == pytest.approx(0.0, abs=0.01)
 
@@ -231,6 +271,7 @@ class TestConditionalGeneration:
     def test_determinism_across_batch_splits(self, monkeypatch):
         r1 = _run_conditioned(seed=8)
         import app.generation.engine as engine_mod
+
         monkeypatch.setattr(engine_mod, "BATCH_SIZE", 7_000)
         r2 = _run_conditioned(seed=8)
         # batching changes stream layout, but invariants must hold
@@ -250,25 +291,37 @@ class TestConditionalGeneration:
 
 
 class TestEndToEndSqlite:
-
     def test_profile_then_generate_preserves_group_split(self, grouped_db):
         """Full path: real grouped profiling → conditioned generation."""
+
         class Cfg:
             db_path = grouped_db
+
         profile = SQLiteProfiler(Cfg()).profile_table(
-            "main", "main", "orders",
+            "main",
+            "main",
+            "orders",
             column_types={"expedited": "BOOLEAN"},
             discriminator_column="status",
         )
-        datasets = [FakeDataset("ds-o", "orders", [
-            FakeField("order_id", "INTEGER", is_primary_key=True),
-            FakeField("status", "VARCHAR"),
-            FakeField("amount", "FLOAT"),
-            FakeField("priority", "VARCHAR"),
-            FakeField("expedited", "BOOLEAN"),
-        ])]
+        datasets = [
+            FakeDataset(
+                "ds-o",
+                "orders",
+                [
+                    FakeField("order_id", "INTEGER", is_primary_key=True),
+                    FakeField("status", "VARCHAR"),
+                    FakeField("amount", "FLOAT"),
+                    FakeField("priority", "VARCHAR"),
+                    FakeField("expedited", "BOOLEAN"),
+                ],
+            )
+        ]
         synth = ProfileSynthesizer(
-            datasets=datasets, relationships=[], profiles=[profile], seed=4,
+            datasets=datasets,
+            relationships=[],
+            profiles=[profile],
+            seed=4,
         )
         synth.train([])
         df = synth.generate().tables["orders"]
@@ -278,7 +331,6 @@ class TestEndToEndSqlite:
         assert by_status.mean()["returned"] > 750
 
         # boolean conditioning: expedited rate tracks status
-        exp = df.assign(e=df["expedited"].astype(float)) \
-            .groupby("status")["e"].mean()
+        exp = df.assign(e=df["expedited"].astype(float)).groupby("status")["e"].mean()
         assert exp["open"] < 0.25
         assert exp["returned"] > 0.75

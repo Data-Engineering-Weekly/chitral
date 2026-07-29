@@ -1,10 +1,10 @@
 """Structural + LLM-template JSON generator tests."""
+
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
 
-import numpy as np
 import pandas as pd
 import pytest
 
@@ -24,24 +24,42 @@ def make_schema() -> JsonColumnSchema:
         total_json_rows=10_000,
         fields=[
             JsonFieldInfo(
-                key_path="browser", value_type="string", presence_rate=0.95,
+                key_path="browser",
+                value_type="string",
+                presence_rate=0.95,
                 distinct_count=3,
                 top_values=["Chrome", "Firefox", "Safari"],
                 top_freqs=[0.6, 0.25, 0.15],
                 type_mix={"string": 1.0},
             ),
             JsonFieldInfo(
-                key_path="code", value_type="mixed", presence_rate=0.6,
+                key_path="code",
+                value_type="mixed",
+                presence_rate=0.6,
                 distinct_count=5_000,
                 type_mix={"string": 0.55, "number": 0.45},
                 avg_length=8.0,
-                numeric_quantiles=[0.0, 100.0, 200.0, 300.0, 400.0, 500.0,
-                                   600.0, 700.0, 800.0, 900.0, 1000.0],
+                numeric_quantiles=[
+                    0.0,
+                    100.0,
+                    200.0,
+                    300.0,
+                    400.0,
+                    500.0,
+                    600.0,
+                    700.0,
+                    800.0,
+                    900.0,
+                    1000.0,
+                ],
             ),
             JsonFieldInfo(
-                key_path="device.os", value_type="string", presence_rate=0.4,
+                key_path="device.os",
+                value_type="string",
+                presence_rate=0.4,
                 distinct_count=2,
-                top_values=["ios", "android"], top_freqs=[0.5, 0.5],
+                top_values=["ios", "android"],
+                top_freqs=[0.5, 0.5],
                 type_mix={"string": 1.0},
             ),
         ],
@@ -49,7 +67,6 @@ def make_schema() -> JsonColumnSchema:
 
 
 class TestStructuralJsonGenerator:
-
     @pytest.fixture
     def rows(self):
         gen = StructuralJsonGenerator(make_schema())
@@ -73,8 +90,9 @@ class TestStructuralJsonGenerator:
         the polymorphism observed in real event data, not collapsed."""
         codes = [r["code"] for r in rows if "code" in r]
         str_share = sum(isinstance(c, str) for c in codes) / len(codes)
-        num_share = sum(isinstance(c, (int, float)) and not isinstance(c, bool)
-                        for c in codes) / len(codes)
+        num_share = sum(
+            isinstance(c, (int, float)) and not isinstance(c, bool) for c in codes
+        ) / len(codes)
         assert str_share == pytest.approx(0.55, abs=0.02)
         assert num_share == pytest.approx(0.45, abs=0.02)
 
@@ -86,17 +104,14 @@ class TestStructuralJsonGenerator:
     def test_nested_structure_kept_values_random(self, rows):
         """Nested key structure survives; values are random strings (not the
         profiled top_values) of the discovered type."""
-        nested_values = {
-            r["device"]["os"] for r in rows if "device" in r
-        }
+        nested_values = {r["device"]["os"] for r in rows if "device" in r}
         assert nested_values  # structure produced
         assert all(isinstance(v, str) for v in nested_values)
         # random generation → far more variety than the 2 profiled values
         assert len(nested_values) > 10
 
     def test_numeric_path_within_quantile_range(self, rows):
-        nums = [r["code"] for r in rows
-                if "code" in r and isinstance(r["code"], (int, float))]
+        nums = [r["code"] for r in rows if "code" in r and isinstance(r["code"], (int, float))]
         assert min(nums) >= 0.0
         assert max(nums) <= 1000.0
 
@@ -124,22 +139,18 @@ class _FakeLLM:
         self.fail = fail
         self._templates = templates or [
             {"browser": "Chrome", "code": "C-1", "campaign": "spring-sale"},
-            {"browser": "Safari", "code": 42,
-             "device": {"os": "ios"}, "campaign": "retargeting"},
+            {"browser": "Safari", "code": 42, "device": {"os": "ios"}, "campaign": "retargeting"},
         ]
 
-    def generate_json_column(self, schema, num_rows, context_df=None,
-                             few_shot_samples=None):
+    def generate_json_column(self, schema, num_rows, context_df=None, few_shot_samples=None):
         self.calls += 1
         if self.fail:
             raise RuntimeError("api down")
-        out = [json.dumps(self._templates[i % len(self._templates)])
-               for i in range(num_rows)]
+        out = [json.dumps(self._templates[i % len(self._templates)]) for i in range(num_rows)]
         return pd.Series(out), _FakeStats()
 
 
 class TestTemplateJsonGenerator:
-
     def test_single_llm_call_regardless_of_rows(self):
         llm = _FakeLLM()
         gen = TemplateJsonGenerator(make_schema(), llm)
@@ -167,7 +178,8 @@ class TestTemplateJsonGenerator:
         rows = [json.loads(v) for v in gen.generate(N, rng=derive_rng(3, "j", 0))]
         browsers = [r["browser"] for r in rows]
         assert sum(b == "Chrome" for b in browsers) / len(browsers) == pytest.approx(
-            0.6, abs=0.02,
+            0.6,
+            abs=0.02,
         )
 
     def test_fallback_to_structural_on_llm_failure(self):

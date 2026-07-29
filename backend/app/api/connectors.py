@@ -10,6 +10,7 @@ Endpoints (all POST):
 Security: credentials exist only in request body and in-memory during handler.
 They are never logged or persisted.
 """
+
 from __future__ import annotations
 
 import logging
@@ -17,6 +18,10 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.api.import_helpers import (
+    create_datasets_for_import,
+    create_import_relationship_if_new,
+)
 from app.connectors.base import ConnectorError, TableInfo
 from app.connectors.mongodb.client import (
     DEFAULT_SCHEMA,
@@ -33,16 +38,15 @@ from app.connectors.snowflake.client import SnowflakeConfig, SnowflakeConnector
 from app.connectors.snowflake.inferrer import SnowflakeRelationshipInferrer
 from app.connectors.snowflake.transformer import SnowflakeTransformer
 from app.connectors.sqlite.client import SQLiteConfig, SQLiteConnector
-from app.api.import_helpers import create_import_relationship_if_new
 from app.core.database import get_db
 from app.crud import crud
-from app.schemas import DatasetCreate, RelationshipCreate
+from app.schemas import RelationshipCreate
 from app.schemas.connector import (
     ImportRequest,
     ImportResponse,
+    InferredRelationshipSchema,
     InferRelationshipsRequest,
     InferRelationshipsResponse,
-    InferredRelationshipSchema,
     IntrospectRequest,
     MongoDBCredentials,
     MongoDBImportRequest,
@@ -59,12 +63,12 @@ from app.schemas.connector import (
     PostgresInferRelationshipsRequest,
     PostgresIntrospectRequest,
     PostgresTestResponse,
+    SnowflakeCredentials,
+    SnowflakeTestResponse,
     SQLiteCredentials,
     SQLiteImportRequest,
     SQLiteIntrospectRequest,
     SQLiteTestResponse,
-    SnowflakeCredentials,
-    SnowflakeTestResponse,
     TableInfoSchema,
 )
 
@@ -75,6 +79,7 @@ router = APIRouter(prefix="/connectors", tags=["connectors"])
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _make_config(creds: SnowflakeCredentials) -> SnowflakeConfig:
     return SnowflakeConfig(
@@ -90,6 +95,7 @@ def _make_config(creds: SnowflakeCredentials) -> SnowflakeConfig:
 # ---------------------------------------------------------------------------
 # POST /api/connectors/snowflake/test
 # ---------------------------------------------------------------------------
+
 
 @router.post("/snowflake/test", response_model=SnowflakeTestResponse)
 async def test_snowflake_connection(credentials: SnowflakeCredentials) -> SnowflakeTestResponse:
@@ -119,6 +125,7 @@ async def test_snowflake_connection(credentials: SnowflakeCredentials) -> Snowfl
 # POST /api/connectors/snowflake/introspect
 # ---------------------------------------------------------------------------
 
+
 @router.post("/snowflake/introspect", response_model=list[TableInfoSchema])
 async def introspect_snowflake(body: IntrospectRequest) -> list[TableInfoSchema]:
     """List all base tables in the given database.schema."""
@@ -147,8 +154,11 @@ async def introspect_snowflake(body: IntrospectRequest) -> list[TableInfoSchema]
 # POST /api/connectors/snowflake/infer-relationships
 # ---------------------------------------------------------------------------
 
+
 @router.post("/snowflake/infer-relationships", response_model=InferRelationshipsResponse)
-async def infer_snowflake_relationships(body: InferRelationshipsRequest) -> InferRelationshipsResponse:
+async def infer_snowflake_relationships(
+    body: InferRelationshipsRequest,
+) -> InferRelationshipsResponse:
     """
     Preview JOIN-inferred relationships before committing an import.
     Can also be called standalone from the UI before the user confirms.
@@ -156,9 +166,7 @@ async def infer_snowflake_relationships(body: InferRelationshipsRequest) -> Infe
     config = _make_config(body.credentials)
     inferrer = SnowflakeRelationshipInferrer(config)
     try:
-        query_logs = inferrer.fetch_query_logs(
-            body.database, body.schema_name, body.lookback_days
-        )
+        query_logs = inferrer.fetch_query_logs(body.database, body.schema_name, body.lookback_days)
         relationships = inferrer.infer_relationships(
             body.database,
             body.schema_name,
@@ -192,6 +200,7 @@ async def infer_snowflake_relationships(body: InferRelationshipsRequest) -> Infe
 # POST /api/connectors/snowflake/import
 # ---------------------------------------------------------------------------
 
+
 def run_snowflake_import(
     db: Session,
     config: SnowflakeConfig,
@@ -199,14 +208,17 @@ def run_snowflake_import(
     infer_relationships: bool,
     min_confidence: float,
     lookback_days: int,
+    datasource_id: str | None = None,
 ) -> ImportResponse:
     """
     Import selected Snowflake tables as SynthLayer Dataset nodes.
     Atomically creates all datasets and inferred relationship edges in a
     single SQLAlchemy transaction. Rolls back everything on any failure.
 
-    Idempotency: if a dataset with the same name already exists, it is
-    skipped and a warning is added to the response.
+    Idempotency: re-importing the same table from the **same** saved source
+    (or two ad-hoc imports with no datasource_id) skips the dataset. A name
+    collision across **different** sources auto-renames
+    (e.g. ``users (snowflake)``) and adds a warning.
 
     Shared by the credentials-based route and the saved-data-source route.
     """
@@ -228,6 +240,7 @@ def run_snowflake_import(
                 # We need a basic TableInfo — list_tables gives richer info but
                 # we only have names here from the selector; construct minimal TableInfo
                 from app.connectors.base import TableInfo
+
                 table_info = TableInfo(
                     name=table_name,
                     schema=selector.schema_name,
@@ -264,28 +277,27 @@ def run_snowflake_import(
     relationships_created = 0
 
     try:
-        # Check for existing datasets (idempotency)
-        existing_names = {
-            ds.name for ds in crud.get_datasets(db, skip=0, limit=10_000)[0]
-        }
-
-        for ds_create in dataset_creates:
-            if ds_create.name in existing_names:
-                warnings.append(
-                    f"Dataset '{ds_create.name}' already exists — skipped."
-                )
-                continue
-            created = crud.create_dataset(db, ds_create, autocommit=False)
-            dataset_ids.append(created.id)
+        dataset_ids, original_name_to_id = create_datasets_for_import(
+            db,
+            dataset_creates,
+            datasource_id=datasource_id,
+            disambiguator="snowflake",
+            warnings=warnings,
+        )
 
         # Build a case-insensitive name→id map (Phase F).
-        # Re-query after dataset flushes so newly created datasets appear.
+        # Prefer this-import originals so renamed tables still link.
         all_datasets = crud.get_datasets(db, skip=0, limit=10_000)[0]
         name_to_id = {ds.name.upper(): ds.id for ds in all_datasets}
+        name_to_id = {**name_to_id, **original_name_to_id}
 
         for rel_create in rel_creates:
-            src_id = name_to_id.get(rel_create.source_id.upper())
-            tgt_id = name_to_id.get(rel_create.target_id.upper())
+            src_id = original_name_to_id.get(rel_create.source_id.upper()) or name_to_id.get(
+                rel_create.source_id.upper()
+            )
+            tgt_id = original_name_to_id.get(rel_create.target_id.upper()) or name_to_id.get(
+                rel_create.target_id.upper()
+            )
             if not src_id or not tgt_id:
                 warnings.append(
                     f"Relationship {rel_create.source_id} → {rel_create.target_id} "
@@ -322,7 +334,9 @@ def run_snowflake_import(
     except Exception as exc:
         db.rollback()
         logger.error("Import transaction failed, rolled back: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail="Import failed. All changes have been rolled back.") from exc
+        raise HTTPException(
+            status_code=500, detail="Import failed. All changes have been rolled back."
+        ) from exc
 
     return ImportResponse(
         datasets_created=len(dataset_ids),
@@ -352,6 +366,7 @@ async def import_from_snowflake(
 # SQLite connector routes
 # ===========================================================================
 
+
 def _make_sqlite_config(creds: SQLiteCredentials) -> SQLiteConfig:
     return SQLiteConfig(
         db_path=creds.db_path,
@@ -363,6 +378,7 @@ def _make_sqlite_config(creds: SQLiteCredentials) -> SQLiteConfig:
 # ---------------------------------------------------------------------------
 # POST /api/connectors/sqlite/test
 # ---------------------------------------------------------------------------
+
 
 @router.post("/sqlite/test", response_model=SQLiteTestResponse)
 async def test_sqlite_connection(credentials: SQLiteCredentials) -> SQLiteTestResponse:
@@ -387,6 +403,7 @@ async def test_sqlite_connection(credentials: SQLiteCredentials) -> SQLiteTestRe
 # ---------------------------------------------------------------------------
 # POST /api/connectors/sqlite/introspect
 # ---------------------------------------------------------------------------
+
 
 @router.post("/sqlite/introspect", response_model=list[TableInfoSchema])
 async def introspect_sqlite(body: SQLiteIntrospectRequest) -> list[TableInfoSchema]:
@@ -416,12 +433,14 @@ async def introspect_sqlite(body: SQLiteIntrospectRequest) -> list[TableInfoSche
 # POST /api/connectors/sqlite/import
 # ---------------------------------------------------------------------------
 
+
 def run_sqlite_import(
     db: Session,
     config: SQLiteConfig,
     tables: list[str],
     database: str,
     schema_name: str,
+    datasource_id: str | None = None,
 ) -> ImportResponse:
     """
     Import selected SQLite tables as SynthLayer Dataset nodes.
@@ -451,16 +470,13 @@ def run_sqlite_import(
 
     dataset_ids: list[str] = []
     try:
-        existing_names = {
-            ds.name for ds in crud.get_datasets(db, skip=0, limit=10_000)[0]
-        }
-
-        for ds_create in dataset_creates:
-            if ds_create.name in existing_names:
-                warnings.append(f"Dataset '{ds_create.name}' already exists — skipped.")
-                continue
-            created = crud.create_dataset(db, ds_create, autocommit=False)
-            dataset_ids.append(created.id)
+        dataset_ids, _ = create_datasets_for_import(
+            db,
+            dataset_creates,
+            datasource_id=datasource_id,
+            disambiguator="sqlite",
+            warnings=warnings,
+        )
 
         db.commit()
 
@@ -498,6 +514,7 @@ async def import_from_sqlite(
 # ===========================================================================
 # PostgreSQL connector routes
 # ===========================================================================
+
 
 def _make_postgres_config(creds: PostgresCredentials) -> PostgresConfig:
     return PostgresConfig(
@@ -600,6 +617,7 @@ def run_postgres_import(
     schema_name: str,
     infer_relationships: bool = True,
     min_confidence: float = 0.1,
+    datasource_id: str | None = None,
 ) -> ImportResponse:
     """Import selected PostgreSQL tables as SynthLayer Dataset nodes."""
     connector = PostgresConnector(config)
@@ -612,14 +630,16 @@ def run_postgres_import(
     try:
         for table_name in tables:
             fields = connector.describe_table(database, schema_name, table_name)
-            tables_with_fields.append((
-                TableInfo(
-                    name=table_name,
-                    schema=schema_name,
-                    database=database,
-                ),
-                fields,
-            ))
+            tables_with_fields.append(
+                (
+                    TableInfo(
+                        name=table_name,
+                        schema=schema_name,
+                        database=database,
+                    ),
+                    fields,
+                )
+            )
     except ConnectorError as exc:
         raise HTTPException(status_code=400, detail=exc.user_message) from exc
 
@@ -627,7 +647,10 @@ def run_postgres_import(
     if inferrer and tables:
         try:
             inferred_rels = inferrer.infer_relationships(
-                database, schema_name, tables, min_confidence=min_confidence,
+                database,
+                schema_name,
+                tables,
+                min_confidence=min_confidence,
             )
         except ConnectorError as exc:
             warnings.append(f"Relationship inference skipped: {exc.user_message}")
@@ -635,34 +658,33 @@ def run_postgres_import(
             warnings.append(f"Relationship inference skipped: {exc}")
 
     dataset_creates, rel_creates = transformer.transform_import(
-        tables_with_fields, inferred_rels,
+        tables_with_fields,
+        inferred_rels,
     )
-    rel_creates = [
-        rc.model_copy(update={"connector_source": "postgres"})
-        for rc in rel_creates
-    ]
+    rel_creates = [rc.model_copy(update={"connector_source": "postgres"}) for rc in rel_creates]
 
     dataset_ids: list[str] = []
     relationships_created = 0
 
     try:
-        existing_names = {
-            ds.name for ds in crud.get_datasets(db, skip=0, limit=10_000)[0]
-        }
-
-        for ds_create in dataset_creates:
-            if ds_create.name in existing_names:
-                warnings.append(f"Dataset '{ds_create.name}' already exists — skipped.")
-                continue
-            created = crud.create_dataset(db, ds_create, autocommit=False)
-            dataset_ids.append(created.id)
+        dataset_ids, original_name_to_id = create_datasets_for_import(
+            db,
+            dataset_creates,
+            datasource_id=datasource_id,
+            disambiguator="postgres",
+            warnings=warnings,
+        )
 
         all_datasets = crud.get_datasets(db, skip=0, limit=10_000)[0]
         name_to_id = {ds.name.upper(): ds.id for ds in all_datasets}
 
         for rel_create in rel_creates:
-            src_id = name_to_id.get(rel_create.source_id.upper())
-            tgt_id = name_to_id.get(rel_create.target_id.upper())
+            src_id = original_name_to_id.get(rel_create.source_id.upper()) or name_to_id.get(
+                rel_create.source_id.upper()
+            )
+            tgt_id = original_name_to_id.get(rel_create.target_id.upper()) or name_to_id.get(
+                rel_create.target_id.upper()
+            )
             if not src_id or not tgt_id:
                 warnings.append(
                     f"Relationship {rel_create.source_id} → {rel_create.target_id} "
@@ -730,6 +752,7 @@ async def import_from_postgres(
 # ===========================================================================
 # MySQL connector routes
 # ===========================================================================
+
 
 def _make_mysql_config(creds: MySQLCredentials) -> MySQLConfig:
     return MySQLConfig(
@@ -834,6 +857,7 @@ def run_mysql_import(
     schema_name: str,
     infer_relationships: bool = True,
     min_confidence: float = 0.1,
+    datasource_id: str | None = None,
 ) -> ImportResponse:
     """Import selected MySQL tables as SynthLayer Dataset nodes."""
     schema = schema_name or database
@@ -847,14 +871,16 @@ def run_mysql_import(
     try:
         for table_name in tables:
             fields = connector.describe_table(database, schema, table_name)
-            tables_with_fields.append((
-                TableInfo(
-                    name=table_name,
-                    schema=schema,
-                    database=database,
-                ),
-                fields,
-            ))
+            tables_with_fields.append(
+                (
+                    TableInfo(
+                        name=table_name,
+                        schema=schema,
+                        database=database,
+                    ),
+                    fields,
+                )
+            )
     except ConnectorError as exc:
         raise HTTPException(status_code=400, detail=exc.user_message) from exc
 
@@ -862,7 +888,10 @@ def run_mysql_import(
     if inferrer and tables:
         try:
             inferred_rels = inferrer.infer_relationships(
-                database, schema, tables, min_confidence=min_confidence,
+                database,
+                schema,
+                tables,
+                min_confidence=min_confidence,
             )
         except ConnectorError as exc:
             warnings.append(f"Relationship inference skipped: {exc.user_message}")
@@ -870,34 +899,33 @@ def run_mysql_import(
             warnings.append(f"Relationship inference skipped: {exc}")
 
     dataset_creates, rel_creates = transformer.transform_import(
-        tables_with_fields, inferred_rels,
+        tables_with_fields,
+        inferred_rels,
     )
-    rel_creates = [
-        rc.model_copy(update={"connector_source": "mysql"})
-        for rc in rel_creates
-    ]
+    rel_creates = [rc.model_copy(update={"connector_source": "mysql"}) for rc in rel_creates]
 
     dataset_ids: list[str] = []
     relationships_created = 0
 
     try:
-        existing_names = {
-            ds.name for ds in crud.get_datasets(db, skip=0, limit=10_000)[0]
-        }
-
-        for ds_create in dataset_creates:
-            if ds_create.name in existing_names:
-                warnings.append(f"Dataset '{ds_create.name}' already exists — skipped.")
-                continue
-            created = crud.create_dataset(db, ds_create, autocommit=False)
-            dataset_ids.append(created.id)
+        dataset_ids, original_name_to_id = create_datasets_for_import(
+            db,
+            dataset_creates,
+            datasource_id=datasource_id,
+            disambiguator="mysql",
+            warnings=warnings,
+        )
 
         all_datasets = crud.get_datasets(db, skip=0, limit=10_000)[0]
         name_to_id = {ds.name.upper(): ds.id for ds in all_datasets}
 
         for rel_create in rel_creates:
-            src_id = name_to_id.get(rel_create.source_id.upper())
-            tgt_id = name_to_id.get(rel_create.target_id.upper())
+            src_id = original_name_to_id.get(rel_create.source_id.upper()) or name_to_id.get(
+                rel_create.source_id.upper()
+            )
+            tgt_id = original_name_to_id.get(rel_create.target_id.upper()) or name_to_id.get(
+                rel_create.target_id.upper()
+            )
             if not src_id or not tgt_id:
                 warnings.append(
                     f"Relationship {rel_create.source_id} → {rel_create.target_id} "
@@ -965,6 +993,7 @@ async def import_from_mysql(
 # ===========================================================================
 # MongoDB connector routes
 # ===========================================================================
+
 
 def _make_mongodb_config(creds: MongoDBCredentials) -> MongoDBConfig:
     return MongoDBConfig(uri=creds.uri)
@@ -1075,6 +1104,7 @@ def run_mongodb_import(
     schema_name: str = DEFAULT_SCHEMA,
     infer_relationships: bool = True,
     min_confidence: float = 0.1,
+    datasource_id: str | None = None,
 ) -> ImportResponse:
     """Import selected MongoDB collections as SynthLayer Dataset nodes.
 
@@ -1093,14 +1123,16 @@ def run_mongodb_import(
     try:
         for table_name in tables:
             fields = connector.describe_table(database, schema, table_name)
-            tables_with_fields.append((
-                TableInfo(
-                    name=table_name,
-                    schema=schema,
-                    database=database,
-                ),
-                fields,
-            ))
+            tables_with_fields.append(
+                (
+                    TableInfo(
+                        name=table_name,
+                        schema=schema,
+                        database=database,
+                    ),
+                    fields,
+                )
+            )
     except ConnectorError as exc:
         raise HTTPException(status_code=400, detail=exc.user_message) from exc
 
@@ -1108,16 +1140,13 @@ def run_mongodb_import(
 
     dataset_ids: list[str] = []
     try:
-        existing_names = {
-            ds.name for ds in crud.get_datasets(db, skip=0, limit=10_000)[0]
-        }
-
-        for ds_create in dataset_creates:
-            if ds_create.name in existing_names:
-                warnings.append(f"Dataset '{ds_create.name}' already exists — skipped.")
-                continue
-            created = crud.create_dataset(db, ds_create, autocommit=False)
-            dataset_ids.append(created.id)
+        dataset_ids, _ = create_datasets_for_import(
+            db,
+            dataset_creates,
+            datasource_id=datasource_id,
+            disambiguator="mongodb",
+            warnings=warnings,
+        )
 
         db.commit()
 

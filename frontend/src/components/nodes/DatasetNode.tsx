@@ -16,6 +16,9 @@ type DatasetData = {
     columns: Column[];
     health?: number;
     synthesisConfig?: SynthesisConfig | null;
+    datasourceId?: string | null;
+    datasourceName?: string | null;
+    datasourceConnectorType?: string | null;
 };
 
 export function DatasetNode({ data, selected, id }: NodeProps<Node<DatasetData>>) {

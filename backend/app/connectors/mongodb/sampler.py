@@ -5,6 +5,7 @@ Mirrors SnowflakeSampler / PostgresSampler and returns the same TableSample
 dataclass. Documents are flattened to top-level columns; nested values are
 JSON-serialized for DataFrame compatibility.
 """
+
 from __future__ import annotations
 
 import json
@@ -68,8 +69,21 @@ class MongoDBSampler:
         table: str,
         max_rows: int = 10_000,
         estimated_row_count: int | None = None,
-        json_schemas: dict[str, "JsonColumnSchema"] | None = None,
+        json_schemas: dict[str, JsonColumnSchema] | None = None,
     ) -> TableSample:
+        """Sample sample table.
+
+        Args:
+            database: str.
+            schema: str.
+            table: str.
+            max_rows: int.
+            estimated_row_count: int | None.
+            json_schemas: dict[str, 'JsonColumnSchema'] | None.
+
+        Returns:
+            TableSample.
+        """
         schema = resolve_mongodb_schema(schema)
         client = self._get_client()
         try:
@@ -99,7 +113,7 @@ class MongoDBSampler:
                     "DataFrame is empty after sampling.",
                 )
 
-            applied_schemas: dict[str, "JsonColumnSchema"] = {}
+            applied_schemas: dict[str, JsonColumnSchema] = {}
             raw_json_samples: dict[str, list[dict]] = {}
             if json_schemas:
                 for col_name, js in json_schemas.items():
@@ -125,14 +139,29 @@ class MongoDBSampler:
         table_names: list[str],
         max_rows: int = 10_000,
         row_counts: dict[str, int] | None = None,
-        json_schemas_map: dict[str, dict[str, "JsonColumnSchema"]] | None = None,
+        json_schemas_map: dict[str, dict[str, JsonColumnSchema]] | None = None,
     ) -> list[TableSample]:
+        """Sample sample tables.
+
+        Args:
+            database: str.
+            schema: str.
+            table_names: list[str].
+            max_rows: int.
+            row_counts: dict[str, int] | None.
+            json_schemas_map: dict[str, dict[str, 'JsonColumnSchema']] | None.
+
+        Returns:
+            list[TableSample].
+        """
         row_counts = row_counts or {}
         json_schemas_map = json_schemas_map or {}
         if len(table_names) <= 1:
             return [
                 self.sample_table(
-                    database=database, schema=schema, table=table,
+                    database=database,
+                    schema=schema,
+                    table=table,
                     max_rows=max_rows,
                     estimated_row_count=row_counts.get(table),
                     json_schemas=json_schemas_map.get(table),
@@ -147,7 +176,9 @@ class MongoDBSampler:
             future_to_table = {
                 pool.submit(
                     self.sample_table,
-                    database=database, schema=schema, table=table,
+                    database=database,
+                    schema=schema,
+                    table=table,
                     max_rows=max_rows,
                     estimated_row_count=row_counts.get(table),
                     json_schemas=json_schemas_map.get(table),

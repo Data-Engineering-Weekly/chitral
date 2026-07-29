@@ -1,4 +1,5 @@
 """MongoDB connector package."""
+
 from app.connectors.mongodb.client import (
     DEFAULT_SCHEMA,
     MongoDBConfig,
@@ -14,8 +15,8 @@ __all__ = [
     "DEFAULT_SCHEMA",
     "MongoDBConfig",
     "MongoDBConnector",
-    "MongoDBRelationshipInferrer",
     "MongoDBProfiler",
+    "MongoDBRelationshipInferrer",
     "MongoDBSampler",
     "map_bson_type",
     "resolve_mongodb_schema",

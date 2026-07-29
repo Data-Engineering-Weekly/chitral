@@ -3,6 +3,7 @@ PostgresConnector — read-only schema introspection via information_schema.
 
 Credentials exist only in memory during the lifetime of a single request.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -65,6 +66,8 @@ def map_postgres_type(data_type: str, udt_name: str | None = None) -> str:
 
 @dataclass
 class PostgresConfig:
+    """Postgres Config."""
+
     host: str
     user: str
     password: str
@@ -78,8 +81,7 @@ class PostgresConfig:
             import psycopg2  # optional dependency
         except ImportError as exc:
             raise ConnectorError(
-                "PostgreSQL driver is not installed. "
-                "Run: uv sync --extra connectors",
+                "PostgreSQL driver is not installed. Run: uv sync --extra connectors",
                 str(exc),
             ) from exc
 
@@ -138,6 +140,11 @@ class PostgresConnector(BaseConnector):
             ) from exc
 
     def test_connection(self) -> bool:
+        """Test test connection.
+
+        Returns:
+            bool.
+        """
         conn = self._get_connection()
         try:
             self._execute(conn, "SELECT 1")
@@ -146,6 +153,11 @@ class PostgresConnector(BaseConnector):
             conn.close()
 
     def list_databases(self) -> list[str]:
+        """List list databases.
+
+        Returns:
+            list[str].
+        """
         conn = self._get_connection()
         try:
             rows = self._execute(
@@ -159,6 +171,14 @@ class PostgresConnector(BaseConnector):
             conn.close()
 
     def list_schemas(self, database: str) -> list[str]:
+        """List list schemas.
+
+        Args:
+            database: str.
+
+        Returns:
+            list[str].
+        """
         conn = self._get_connection(database)
         try:
             rows = self._execute(
@@ -178,6 +198,15 @@ class PostgresConnector(BaseConnector):
             conn.close()
 
     def list_tables(self, database: str, schema: str) -> list[TableInfo]:
+        """List list tables.
+
+        Args:
+            database: str.
+            schema: str.
+
+        Returns:
+            list[TableInfo].
+        """
         conn = self._get_connection(database)
         try:
             rows = self._execute(
@@ -214,8 +243,21 @@ class PostgresConnector(BaseConnector):
             conn.close()
 
     def describe_table(
-        self, database: str, schema: str, table: str,
+        self,
+        database: str,
+        schema: str,
+        table: str,
     ) -> list[FieldInfo]:
+        """Handle describe table.
+
+        Args:
+            database: str.
+            schema: str.
+            table: str.
+
+        Returns:
+            list[FieldInfo].
+        """
         conn = self._get_connection(database)
         try:
             rows = self._execute(
@@ -265,7 +307,10 @@ class PostgresConnector(BaseConnector):
             conn.close()
 
     def _primary_key_columns(
-        self, conn: Any, schema: str, table: str,
+        self,
+        conn: Any,
+        schema: str,
+        table: str,
     ) -> set[str]:
         rows = self._execute(
             conn,

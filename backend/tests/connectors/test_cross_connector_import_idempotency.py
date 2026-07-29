@@ -1,4 +1,5 @@
 """Cross-connector import idempotency — relationship must not 500 on re-import."""
+
 from __future__ import annotations
 
 import pytest
@@ -36,9 +37,11 @@ def _mysql_import_body(creds: dict) -> dict:
 
 @pytest.mark.integration
 class TestCrossConnectorImportIdempotency:
-
     def test_mysql_import_after_postgres_same_names(
-        self, client, postgres_api_db, mysql_api_db,
+        self,
+        client,
+        postgres_api_db,
+        mysql_api_db,
     ):
         pg = postgres_api_db
         my = mysql_api_db
@@ -60,7 +63,9 @@ class TestCrossConnectorImportIdempotency:
         assert len(rels) == 1
 
     def test_postgres_reimport_same_tables(
-        self, client, postgres_api_db,
+        self,
+        client,
+        postgres_api_db,
     ):
         pg = postgres_api_db
         body = _postgres_import_body(pg)

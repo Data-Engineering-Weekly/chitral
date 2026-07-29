@@ -13,6 +13,7 @@ Type mapping (Snowflake → SynthLayer canonical):
   BINARY / VARBINARY               → BINARY
   (anything else)                  → VARCHAR (safe fallback)
 """
+
 from __future__ import annotations
 
 import re
@@ -21,7 +22,6 @@ from app.connectors.base import FieldInfo, InferredRelationship, TableInfo
 from app.schemas import DatasetCreate, RelationshipCreate
 from app.schemas.dataset import FieldSchema
 
-
 # ---------------------------------------------------------------------------
 # Type mapping
 # ---------------------------------------------------------------------------
@@ -29,7 +29,18 @@ from app.schemas.dataset import FieldSchema
 _DECIMAL_RE = re.compile(r"NUMBER\((\d+),\s*([1-9]\d*)\)", re.IGNORECASE)
 _INTEGER_TYPES = {"NUMBER", "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "BYTEINT"}
 _FLOAT_TYPES = {"FLOAT", "FLOAT4", "FLOAT8", "DOUBLE", "DOUBLE PRECISION", "REAL"}
-_VARCHAR_TYPES = {"VARCHAR", "TEXT", "STRING", "CHAR", "CHARACTER", "NCHAR", "NVARCHAR", "NVARCHAR2", "CHAR VARYING", "NCHAR VARYING"}
+_VARCHAR_TYPES = {
+    "VARCHAR",
+    "TEXT",
+    "STRING",
+    "CHAR",
+    "CHARACTER",
+    "NCHAR",
+    "NVARCHAR",
+    "NVARCHAR2",
+    "CHAR VARYING",
+    "NCHAR VARYING",
+}
 _TIMESTAMP_TYPES = {"TIMESTAMP", "TIMESTAMP_NTZ", "TIMESTAMP_TZ", "TIMESTAMP_LTZ", "DATETIME"}
 # "JSON" is the canonical type already produced by MongoDB/MySQL/SQLite
 # connectors; Snowflake uses VARIANT/OBJECT/ARRAY.
@@ -109,6 +120,7 @@ def _infer_cardinality(
 # Transformer
 # ---------------------------------------------------------------------------
 
+
 class SnowflakeTransformer:
     """
     Stateless transformer: raw Snowflake objects → SynthLayer Pydantic schemas.
@@ -159,7 +171,7 @@ class SnowflakeTransformer:
         """
         cardinality = _infer_cardinality(rel, pk_columns)
         return RelationshipCreate(
-            sourceId=rel.source_table,     # resolved to UUID in the import endpoint
+            sourceId=rel.source_table,  # resolved to UUID in the import endpoint
             targetId=rel.target_table,
             sourceHandle=rel.source_column,
             targetHandle=rel.target_column,

@@ -1,4 +1,5 @@
 """Tests for PostgresConfig and PostgresConnector."""
+
 from __future__ import annotations
 
 import os
@@ -14,7 +15,6 @@ from app.connectors.postgres.client import (
 
 
 class TestMapPostgresType:
-
     @pytest.mark.parametrize(
         ("data_type", "udt_name", "expected"),
         [
@@ -35,7 +35,6 @@ class TestMapPostgresType:
 
 
 class TestPostgresConfig:
-
     def test_connect_rejects_bad_host(self):
         config = PostgresConfig(
             host="127.0.0.1",
@@ -75,7 +74,6 @@ def postgres_config(postgres_url: str | None) -> PostgresConfig:
 @pytest.fixture()
 def seeded_postgres(postgres_config: PostgresConfig):
     """Create users + orders tables with FK; drop on teardown."""
-    import psycopg2
 
     conn = postgres_config.connect()
     conn.autocommit = True
@@ -115,7 +113,6 @@ def seeded_postgres(postgres_config: PostgresConfig):
 
 @pytest.mark.integration
 class TestPostgresConnectorIntegration:
-
     def test_connection(self, postgres_config: PostgresConfig):
         connector = PostgresConnector(postgres_config)
         assert connector.test_connection() is True
@@ -141,7 +138,9 @@ class TestPostgresConnectorIntegration:
     def test_describe_table(self, seeded_postgres: PostgresConfig):
         connector = PostgresConnector(seeded_postgres)
         fields = connector.describe_table(
-            seeded_postgres.database, "public", "users",
+            seeded_postgres.database,
+            "public",
+            "users",
         )
         by_name = {f.name: f for f in fields}
         assert by_name["user_id"].is_primary_key is True
@@ -154,13 +153,17 @@ class TestPostgresConnectorIntegration:
         connector = PostgresConnector(seeded_postgres)
         with pytest.raises(ConnectorError, match="not found"):
             connector.describe_table(
-                seeded_postgres.database, "public", "no_such_table",
+                seeded_postgres.database,
+                "public",
+                "no_such_table",
             )
 
     def test_orders_fk_column(self, seeded_postgres: PostgresConfig):
         connector = PostgresConnector(seeded_postgres)
         fields = connector.describe_table(
-            seeded_postgres.database, "public", "orders",
+            seeded_postgres.database,
+            "public",
+            "orders",
         )
         user_id = next(f for f in fields if f.name == "user_id")
         assert user_id.data_type == "INTEGER"

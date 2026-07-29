@@ -1,19 +1,21 @@
 """
 Unit tests for JobStore.
 """
+
 from __future__ import annotations
 
 import threading
 import time
+from datetime import UTC
 
 import pytest
 
-from app.core.jobs import Job, JobStatus, JobStore
-
+from app.core.jobs import JobStatus, JobStore
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture()
 def store():
@@ -28,8 +30,8 @@ def store():
 # Tests
 # ---------------------------------------------------------------------------
 
-class TestJobStoreCreate:
 
+class TestJobStoreCreate:
     def test_create_returns_job_with_unique_id(self, store):
         j1 = store.create()
         j2 = store.create()
@@ -46,7 +48,6 @@ class TestJobStoreCreate:
 
 
 class TestJobStoreGet:
-
     def test_get_returns_none_for_unknown_id(self, store):
         assert store.get("nonexistent-id") is None
 
@@ -58,7 +59,6 @@ class TestJobStoreGet:
 
 
 class TestJobStoreUpdate:
-
     def test_update_changes_status(self, store):
         job = store.create()
         store.update(job.id, status=JobStatus.RUNNING)
@@ -101,11 +101,9 @@ class TestJobStoreUpdate:
 
 
 class TestJobStoreTTLCleanup:
-
     def test_cleanup_removes_artifacts_for_old_jobs(self, store, tmp_path):
         """Jobs older than RESULT_TTL have their artifact dir removed."""
-        from datetime import timedelta, timezone
-        from datetime import datetime
+        from datetime import datetime, timedelta
 
         artifact_dir = tmp_path / "job-artifacts"
         artifact_dir.mkdir()
@@ -117,7 +115,7 @@ class TestJobStoreTTLCleanup:
         # Backdate the job's created_at past the result TTL
         with store._lock:
             store._jobs[job.id].created_at = (
-                datetime.now(timezone.utc) - store._RESULT_TTL - timedelta(seconds=1)
+                datetime.now(UTC) - store._RESULT_TTL - timedelta(seconds=1)
             )
 
         store._cleanup()
@@ -126,13 +124,12 @@ class TestJobStoreTTLCleanup:
 
     def test_cleanup_removes_very_old_job_metadata(self, store):
         """Jobs older than JOB_TTL are removed entirely."""
-        from datetime import timedelta, timezone
-        from datetime import datetime
+        from datetime import datetime, timedelta
 
         job = store.create()
         with store._lock:
             store._jobs[job.id].created_at = (
-                datetime.now(timezone.utc) - store._JOB_TTL - timedelta(seconds=1)
+                datetime.now(UTC) - store._JOB_TTL - timedelta(seconds=1)
             )
 
         store._cleanup()

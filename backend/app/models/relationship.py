@@ -1,13 +1,15 @@
-from sqlalchemy import Column, String, DateTime, Float, Boolean, JSON, Text
-from datetime import datetime
 import uuid
+from datetime import datetime
+
+from sqlalchemy import JSON, Boolean, Column, DateTime, Float, String
 
 from app.models.base import Base
 
 
 class Relationship(Base):
     """Relationship model representing edges between datasets/metrics"""
-    __tablename__ = 'relationships'
+
+    __tablename__ = "relationships"
 
     id = Column(String, primary_key=True)
     source_id = Column(String, nullable=False)
@@ -17,11 +19,11 @@ class Relationship(Base):
     relationship_type = Column(String)  # one_to_one, one_to_many, many_to_many
 
     # Connector-inferred metadata
-    confidence = Column(Float)                   # 0.0–1.0 (count/total_queries), NULL for manual edges
-    is_inferred = Column(Boolean, default=False) # True = created by connector inference
-    connector_source = Column(String)            # 'snowflake', 'bigquery', etc.
-    source_column = Column(String)               # join column on the source table
-    target_column = Column(String)               # join column on the target table
+    confidence = Column(Float)  # 0.0–1.0 (count/total_queries), NULL for manual edges
+    is_inferred = Column(Boolean, default=False)  # True = created by connector inference
+    connector_source = Column(String)  # 'snowflake', 'bigquery', etc.
+    source_column = Column(String)  # join column on the source table
+    target_column = Column(String)  # join column on the target table
 
     # Structured column pairs: [{source_column, target_column, role}]
     # role is "join_key" (FK sampling) or "constraint" (co-match from sampled parent row)
@@ -63,7 +65,8 @@ class Relationship(Base):
 
 class AuditLog(Base):
     """Audit log for tracking all changes"""
-    __tablename__ = 'audit_log'
+
+    __tablename__ = "audit_log"
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     entity_type = Column(String, nullable=False)  # dataset, metric, relationship

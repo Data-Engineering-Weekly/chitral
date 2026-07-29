@@ -1,7 +1,8 @@
 """SQLite connector sub-package"""
-from app.connectors.sqlite.client import SQLiteConnector, SQLiteConfig
+
+from app.connectors.sqlite.client import SQLiteConfig, SQLiteConnector
 
 __all__ = [
-    "SQLiteConnector",
     "SQLiteConfig",
+    "SQLiteConnector",
 ]

@@ -1,4 +1,5 @@
 """Determinism and stream-independence of derive_rng."""
+
 from __future__ import annotations
 
 import numpy as np

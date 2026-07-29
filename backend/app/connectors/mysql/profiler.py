@@ -7,6 +7,7 @@ so the profile-driven generation engine works unchanged.
 Privacy guarantee: only aggregate numbers are produced — no row data leaves
 MySQL during profiling.
 """
+
 from __future__ import annotations
 
 import logging
@@ -15,6 +16,7 @@ from typing import Any
 from app.connectors.base import BaseProfiler, ConnectorError
 from app.connectors.mysql.client import MySQLConfig, map_mysql_type, resolve_mysql_schema
 from app.connectors.snowflake.profiler import (
+    _DISCRIMINATOR_MIN_GROUP_ROWS,
     DISCRIMINATOR_MAX_GROUPS,
     FANOUT_EXACT_THRESHOLD,
     OTHER_GROUP,
@@ -26,7 +28,6 @@ from app.connectors.snowflake.profiler import (
     GroupStats,
     RelationshipProfile,
     TableProfile,
-    _DISCRIMINATOR_MIN_GROUP_ROWS,
     _conditioning_guard,
     _disabled_ccp,
     _find_table_profile,
@@ -42,10 +43,7 @@ _CATEGORICAL_MAX_DISTINCT = 500
 _TOP_VALUES_LIMIT = 20
 
 _MYSQL_PATTERN_REGEXES: dict[str, str] = {
-    "uuid": (
-        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
-        "-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-    ),
+    "uuid": ("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"),
     "email": "^[^@ ]+@[^@ ]+\\.[^@ ]+$",
     "digits": "^[0-9]+$",
     "hex": "^[0-9a-fA-F]+$",
@@ -110,8 +108,7 @@ class MySQLProfiler(BaseProfiler):
             return None
         order_expr = order_expr or value_expr
         targets = {
-            pct: max(1, min(non_null, round(pct * non_null) or 1))
-            for pct in PERCENTILE_GRID
+            pct: max(1, min(non_null, round(pct * non_null) or 1)) for pct in PERCENTILE_GRID
         }
         rn_list = ", ".join(str(rn) for rn in sorted(set(targets.values())))
         where_extra = f" AND {where}" if where else ""
@@ -142,6 +139,18 @@ class MySQLProfiler(BaseProfiler):
         column_types: dict[str, str] | None = None,
         discriminator_column: str | None = None,
     ) -> TableProfile:
+        """Profile profile table.
+
+        Args:
+            database: str.
+            schema: str.
+            table: str.
+            column_types: dict[str, str] | None.
+            discriminator_column: str | None.
+
+        Returns:
+            TableProfile.
+        """
         schema = resolve_mysql_schema(schema, database)
         column_types = dict(column_types or {})
         fqn = _fqn(schema, table)
@@ -164,9 +173,13 @@ class MySQLProfiler(BaseProfiler):
                     f"information_schema.TABLES has no table named '{table}'",
                 )
 
-            total_rows = int(self._execute(
-                conn, f"SELECT COUNT(*) FROM {fqn}",  # noqa: S608
-            )[0][0] or 0)
+            total_rows = int(
+                self._execute(
+                    conn,
+                    f"SELECT COUNT(*) FROM {fqn}",
+                )[0][0]
+                or 0
+            )
 
             col_rows = self._execute(
                 conn,
@@ -189,15 +202,22 @@ class MySQLProfiler(BaseProfiler):
             if total_rows == 0:
                 columns = [
                     ColumnProfile(
-                        column_name=name, data_type=lb_type, total_rows=0,
-                        null_count=0, null_rate=0.0, distinct_count=0,
+                        column_name=name,
+                        data_type=lb_type,
+                        total_rows=0,
+                        null_count=0,
+                        null_rate=0.0,
+                        distinct_count=0,
                         cardinality_ratio=0.0,
                     )
                     for name, lb_type in col_info
                 ]
                 return TableProfile(
-                    table_name=table, schema_name=schema, database=database,
-                    total_rows=0, columns=columns,
+                    table_name=table,
+                    schema_name=schema,
+                    database=database,
+                    total_rows=0,
+                    columns=columns,
                 )
 
             univ_parts: list[str] = []
@@ -208,7 +228,7 @@ class MySQLProfiler(BaseProfiler):
 
             univ_row = self._execute(
                 conn,
-                f"SELECT {', '.join(univ_parts)} FROM {fqn}",  # noqa: S608
+                f"SELECT {', '.join(univ_parts)} FROM {fqn}",
             )[0]
 
             profiles: dict[str, ColumnProfile] = {}
@@ -225,20 +245,22 @@ class MySQLProfiler(BaseProfiler):
                     cardinality_ratio=distinct_count / total_rows,
                 )
 
-            numeric_cols = [
-                name for name, lb_type in col_info if is_numerical(lb_type)
-            ]
+            numeric_cols = [name for name, lb_type in col_info if is_numerical(lb_type)]
             if numeric_cols:
                 num_parts: list[str] = []
                 for col_name in numeric_cols:
                     safe = _qcol(col_name)
-                    num_parts.extend([
-                        f"MIN({safe})", f"MAX({safe})",
-                        f"AVG({safe})", f"STDDEV_POP({safe})",
-                    ])
+                    num_parts.extend(
+                        [
+                            f"MIN({safe})",
+                            f"MAX({safe})",
+                            f"AVG({safe})",
+                            f"STDDEV_POP({safe})",
+                        ]
+                    )
                 num_row = self._execute(
                     conn,
-                    f"SELECT {', '.join(num_parts)} FROM {fqn}",  # noqa: S608
+                    f"SELECT {', '.join(num_parts)} FROM {fqn}",
                 )[0]
                 for i, col_name in enumerate(numeric_cols):
                     p = profiles[col_name]
@@ -263,19 +285,20 @@ class MySQLProfiler(BaseProfiler):
                             qvals[-1] = p.max_value
                             p.quantiles = qvals
 
-            datetime_cols = [
-                name for name, lb_type in col_info if is_datetime(lb_type)
-            ]
+            datetime_cols = [name for name, lb_type in col_info if is_datetime(lb_type)]
             if datetime_cols:
                 dt_parts: list[str] = []
                 for col_name in datetime_cols:
                     safe = _qcol(col_name)
-                    dt_parts.extend([
-                        f"MIN({safe})", f"MAX({safe})",
-                    ])
+                    dt_parts.extend(
+                        [
+                            f"MIN({safe})",
+                            f"MAX({safe})",
+                        ]
+                    )
                 dt_row = self._execute(
                     conn,
-                    f"SELECT {', '.join(dt_parts)} FROM {fqn}",  # noqa: S608
+                    f"SELECT {', '.join(dt_parts)} FROM {fqn}",
                 )[0]
                 for i, col_name in enumerate(datetime_cols):
                     p = profiles[col_name]
@@ -295,36 +318,34 @@ class MySQLProfiler(BaseProfiler):
                         if qvals:
                             p.quantiles = qvals
 
-            boolean_cols = [
-                name for name, lb_type in col_info if is_boolean(lb_type)
-            ]
+            boolean_cols = [name for name, lb_type in col_info if is_boolean(lb_type)]
             if boolean_cols:
                 bool_parts = [
-                    f"AVG(CASE WHEN {_qcol(c)} THEN 1.0 ELSE 0.0 END)"
-                    for c in boolean_cols
+                    f"AVG(CASE WHEN {_qcol(c)} THEN 1.0 ELSE 0.0 END)" for c in boolean_cols
                 ]
                 bool_row = self._execute(
                     conn,
-                    f"SELECT {', '.join(bool_parts)} FROM {fqn}",  # noqa: S608
+                    f"SELECT {', '.join(bool_parts)} FROM {fqn}",
                 )[0]
                 for i, col_name in enumerate(boolean_cols):
                     if bool_row[i] is not None:
                         profiles[col_name].true_rate = float(bool_row[i])
 
             string_cols = [
-                name for name, lb_type in col_info
-                if is_string_like(profiles[name].data_type)
+                name for name, lb_type in col_info if is_string_like(profiles[name].data_type)
             ]
             if string_cols:
                 str_parts: list[str] = []
                 pattern_slices: dict[str, int] = {}
                 for col_name in string_cols:
                     safe = _qcol(col_name)
-                    str_parts.extend([
-                        f"MIN(CHAR_LENGTH(CAST({safe} AS CHAR)))",
-                        f"MAX(CHAR_LENGTH(CAST({safe} AS CHAR)))",
-                        f"AVG(CHAR_LENGTH(CAST({safe} AS CHAR)))",
-                    ])
+                    str_parts.extend(
+                        [
+                            f"MIN(CHAR_LENGTH(CAST({safe} AS CHAR)))",
+                            f"MAX(CHAR_LENGTH(CAST({safe} AS CHAR)))",
+                            f"AVG(CHAR_LENGTH(CAST({safe} AS CHAR)))",
+                        ]
+                    )
                     if self._needs_pattern_classification(profiles[col_name]):
                         pattern_slices[col_name] = len(str_parts)
                         for regex in _MYSQL_PATTERN_REGEXES.values():
@@ -336,7 +357,7 @@ class MySQLProfiler(BaseProfiler):
 
                 str_row = self._execute(
                     conn,
-                    f"SELECT {', '.join(str_parts)} FROM {fqn}",  # noqa: S608
+                    f"SELECT {', '.join(str_parts)} FROM {fqn}",
                 )[0]
 
                 offset = 0
@@ -394,8 +415,13 @@ class MySQLProfiler(BaseProfiler):
 
             if discriminator_column:
                 self._profile_discriminator(
-                    conn, fqn, table, discriminator_column, profiles,
-                    total_rows, result,
+                    conn,
+                    fqn,
+                    table,
+                    discriminator_column,
+                    profiles,
+                    total_rows,
+                    result,
                 )
             return result
         finally:
@@ -404,9 +430,8 @@ class MySQLProfiler(BaseProfiler):
     @staticmethod
     def _needs_pattern_classification(p: ColumnProfile) -> bool:
         non_null = p.total_rows - p.null_count
-        return (
-            p.distinct_count > _CATEGORICAL_MAX_DISTINCT
-            or (non_null > 0 and p.distinct_count >= non_null)
+        return p.distinct_count > _CATEGORICAL_MAX_DISTINCT or (
+            non_null > 0 and p.distinct_count >= non_null
         )
 
     def _profile_discriminator(
@@ -442,7 +467,7 @@ class MySQLProfiler(BaseProfiler):
         safe_disc = f"CAST({_qcol(disc_col)} AS CHAR)"
         rows = self._execute(
             conn,
-            f"SELECT {safe_disc}, COUNT(*) FROM {fqn} "  # noqa: S608
+            f"SELECT {safe_disc}, COUNT(*) FROM {fqn} "
             f"WHERE {safe_disc} IS NOT NULL "
             f"GROUP BY 1 ORDER BY 2 DESC LIMIT {DISCRIMINATOR_MAX_GROUPS + 1}",
         )
@@ -460,16 +485,14 @@ class MySQLProfiler(BaseProfiler):
             counts[OTHER_GROUP] = total_rows - sum(counts.values())
             groups.append(OTHER_GROUP)
 
-        labels_sql = ", ".join(
-            "'" + g.replace("'", "''") + "'" for g in groups if g != OTHER_GROUP
-        )
+        labels_sql = ", ".join("'" + g.replace("'", "''") + "'" for g in groups if g != OTHER_GROUP)
         bucket = (
-            f"CASE WHEN {safe_disc} IN ({labels_sql}) THEN {safe_disc} "
-            f"ELSE '{OTHER_GROUP}' END"
+            f"CASE WHEN {safe_disc} IN ({labels_sql}) THEN {safe_disc} ELSE '{OTHER_GROUP}' END"
         )
 
         targets = [
-            p for p in profiles.values()
+            p
+            for p in profiles.values()
             if p.column_name.upper() != disc_col.upper()
             and p.uniqueness is None
             and not is_json(p.data_type)
@@ -489,14 +512,13 @@ class MySQLProfiler(BaseProfiler):
                     layout.append((p, "true"))
             grouped = self._execute(
                 conn,
-                f"SELECT {bucket} AS grp, {', '.join(agg_parts)} "
-                f"FROM {fqn} GROUP BY grp",
+                f"SELECT {bucket} AS grp, {', '.join(agg_parts)} FROM {fqn} GROUP BY grp",
             )
             group_rows = {str(r[0]): list(r[1:]) for r in grouped}
             eligible = {
-                g for g in groups
-                if group_rows.get(g)
-                and group_rows[g][0] >= _DISCRIMINATOR_MIN_GROUP_ROWS
+                g
+                for g in groups
+                if group_rows.get(g) and group_rows[g][0] >= _DISCRIMINATOR_MIN_GROUP_ROWS
             }
             for g in eligible:
                 row = group_rows[g]
@@ -509,7 +531,8 @@ class MySQLProfiler(BaseProfiler):
                     gs = stats[p.column_name].setdefault(g, GroupStats())
                     if kind == "true" and value:
                         gs.true_rate = value / max(
-                            int(row[cursor - 2] or 1), 1,
+                            int(row[cursor - 2] or 1),
+                            1,
                         )
 
             for p in targets:
@@ -545,20 +568,39 @@ class MySQLProfiler(BaseProfiler):
         schema: str,
         rel_specs: list[tuple[str, str, str, str]],
     ) -> list[RelationshipProfile]:
+        """Profile profile relationships.
+
+        Args:
+            database: str.
+            schema: str.
+            rel_specs: list[tuple[str, str, str, str]].
+
+        Returns:
+            list[RelationshipProfile].
+        """
         schema = resolve_mysql_schema(schema, database)
         results: list[RelationshipProfile] = []
         conn = self._get_connection(database)
         try:
             for parent_table, parent_col, child_table, child_col in rel_specs:
                 try:
-                    results.append(self._profile_one_relationship(
-                        conn, schema,
-                        parent_table, parent_col, child_table, child_col,
-                    ))
+                    results.append(
+                        self._profile_one_relationship(
+                            conn,
+                            schema,
+                            parent_table,
+                            parent_col,
+                            child_table,
+                            child_col,
+                        )
+                    )
                 except ConnectorError:
                     logger.warning(
                         "Fan-out profiling failed for %s.%s -> %s.%s",
-                        child_table, child_col, parent_table, parent_col,
+                        child_table,
+                        child_col,
+                        parent_table,
+                        parent_col,
                     )
             return results
         finally:
@@ -580,9 +622,7 @@ class MySQLProfiler(BaseProfiler):
 
         totals = self._execute(
             conn,
-            f"SELECT COUNT(*), "
-            f"SUM(CASE WHEN {safe_fk} IS NULL THEN 1 ELSE 0 END) "
-            f"FROM {child_fqn}",
+            f"SELECT COUNT(*), SUM(CASE WHEN {safe_fk} IS NULL THEN 1 ELSE 0 END) FROM {child_fqn}",
         )[0]
         child_total = int(totals[0] or 0)
         null_fk = int(totals[1] or 0)
@@ -596,15 +636,24 @@ class MySQLProfiler(BaseProfiler):
             f"SELECT COUNT(*), MIN(c), MAX(c), AVG(c) FROM {fanout_sub}",
         )[0]
 
-        parent_distinct = int(self._execute(
-            conn,
-            f"SELECT COUNT(DISTINCT {safe_pk}) FROM {parent_fqn}",
-        )[0][0] or 0)
+        parent_distinct = int(
+            self._execute(
+                conn,
+                f"SELECT COUNT(DISTINCT {safe_pk}) FROM {parent_fqn}",
+            )[0][0]
+            or 0
+        )
 
         referenced_parents = int(fanout_row[0] or 0)
-        quantiles = self._collect_quantiles(
-            conn, "c", referenced_parents, from_clause=fanout_sub,
-        ) or []
+        quantiles = (
+            self._collect_quantiles(
+                conn,
+                "c",
+                referenced_parents,
+                from_clause=fanout_sub,
+            )
+            or []
+        )
 
         fanout_counts: list[float] = []
         if 0 < referenced_parents <= FANOUT_EXACT_THRESHOLD:
@@ -627,8 +676,7 @@ class MySQLProfiler(BaseProfiler):
             fanout_quantiles=quantiles if len(quantiles) == len(PERCENTILE_GRID) else [],
             fanout_counts=fanout_counts,
             parents_with_children_ratio=(
-                min(referenced_parents / parent_distinct, 1.0)
-                if parent_distinct else 1.0
+                min(referenced_parents / parent_distinct, 1.0) if parent_distinct else 1.0
             ),
         )
 
@@ -639,28 +687,44 @@ class MySQLProfiler(BaseProfiler):
         specs: list[tuple[str, str, str, str, str]],
         table_profiles: dict[str, Any] | None = None,
     ) -> list[ConditionedChildProfile]:
+        """Profile profile conditioned children.
+
+        Args:
+            database: str.
+            schema: str.
+            specs: list[tuple[str, str, str, str, str]].
+            table_profiles: dict[str, Any] | None.
+
+        Returns:
+            list[ConditionedChildProfile].
+        """
         schema = resolve_mysql_schema(schema, database)
         table_profiles = table_profiles or {}
         results: list[ConditionedChildProfile] = []
         conn = self._get_connection(database)
         try:
             for spec in specs:
-                parent_table, parent_key, cond_col, child_table, child_fk = spec
+                parent_table, _parent_key, cond_col, child_table, _child_fk = spec
                 parent_profile = _find_table_profile(table_profiles, parent_table)
-                cond_profile = (
-                    parent_profile.get_column(cond_col)
-                    if parent_profile else None
-                )
+                cond_profile = parent_profile.get_column(cond_col) if parent_profile else None
                 guard = _conditioning_guard(
-                    child_table, parent_table, cond_profile, cond_col,
+                    child_table,
+                    parent_table,
+                    cond_profile,
+                    cond_col,
                 )
                 if guard:
                     results.append(_disabled_ccp(spec, guard))
                     continue
                 try:
-                    results.append(self._profile_one_conditioned_child(
-                        conn, schema, spec, cond_profile,
-                    ))
+                    results.append(
+                        self._profile_one_conditioned_child(
+                            conn,
+                            schema,
+                            spec,
+                            cond_profile,
+                        )
+                    )
                 except ConnectorError as exc:
                     results.append(_disabled_ccp(spec, exc.user_message))
             return results
@@ -681,9 +745,13 @@ class MySQLProfiler(BaseProfiler):
             f"ON c.{_qcol(child_fk)} = p.{_qcol(parent_key)}"
         )
         safe_cond = f"CAST(p.{_qcol(cond_col)} AS CHAR)"
-        child_total = int(self._execute(
-            conn, f"SELECT COUNT(*) FROM {_fqn(schema, child_table)}",
-        )[0][0] or 0)
+        child_total = int(
+            self._execute(
+                conn,
+                f"SELECT COUNT(*) FROM {_fqn(schema, child_table)}",
+            )[0][0]
+            or 0
+        )
 
         rows = self._execute(
             conn,

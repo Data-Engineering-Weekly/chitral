@@ -8,6 +8,7 @@ rng stream per column), so generators never produce missing values.
 generators ignore it, but unique-by-construction variants use it to
 guarantee cross-batch distinctness without any shared state.
 """
+
 from __future__ import annotations
 
 import logging
@@ -34,14 +35,27 @@ class ColumnGenerator:
     """Base interface; subclasses override generate()."""
 
     def generate(
-        self, n: int, *, rng: np.random.Generator, batch_start: int = 0,
+        self,
+        n: int,
+        *,
+        rng: np.random.Generator,
+        batch_start: int = 0,
     ) -> np.ndarray:
+        """Generate ``generate``.
+
+        Args:
+            n: int.
+
+        Returns:
+            np.ndarray.
+        """
         raise NotImplementedError
 
 
 # ---------------------------------------------------------------------------
 # Numeric / datetime / boolean
 # ---------------------------------------------------------------------------
+
 
 class NumericQuantileGenerator(ColumnGenerator):
     """Inverse-CDF sampling over the profiled quantile sketch."""
@@ -51,6 +65,11 @@ class NumericQuantileGenerator(ColumnGenerator):
         self._is_integer = is_integer
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         values = np.interp(rng.random(n), _GRID, self._quantiles)
         if self._is_integer:
             return np.rint(values).astype(np.int64)
@@ -76,8 +95,15 @@ class GaussianFallbackGenerator(ColumnGenerator):
         self._is_integer = is_integer
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         values = np.clip(
-            rng.normal(self._mean, self._stddev, n), self._min, self._max,
+            rng.normal(self._mean, self._stddev, n),
+            self._min,
+            self._max,
         )
         if self._is_integer:
             return np.rint(values).astype(np.int64)
@@ -92,6 +118,11 @@ class DatetimeGenerator(ColumnGenerator):
         self._date_only = base_type(lb_type) == "DATE"
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         return self._format(np.interp(rng.random(n), _GRID, self._quantiles))
 
     def _format(self, epochs: np.ndarray) -> np.ndarray:
@@ -99,23 +130,39 @@ class DatetimeGenerator(ColumnGenerator):
         if self._date_only:
             return np.datetime_as_string(stamps.astype("datetime64[D]")).astype(object)
         return np.char.replace(
-            np.datetime_as_string(stamps, unit="s"), "T", " ",
+            np.datetime_as_string(stamps, unit="s"),
+            "T",
+            " ",
         ).astype(object)
 
 
 class BooleanGenerator(ColumnGenerator):
+    """Boolean Generator. Extends ColumnGenerator."""
+
     def __init__(self, true_rate: float) -> None:
         self._true_rate = true_rate
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         return rng.random(n) < self._true_rate
 
 
 class ConstantGenerator(ColumnGenerator):
+    """Constant Generator. Extends ColumnGenerator."""
+
     def __init__(self, value) -> None:
         self._value = value
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         out = np.empty(n, dtype=object)
         out[:] = self._value
         return out
@@ -124,6 +171,7 @@ class ConstantGenerator(ColumnGenerator):
 # ---------------------------------------------------------------------------
 # Strings
 # ---------------------------------------------------------------------------
+
 
 def _random_strings(
     rng: np.random.Generator,
@@ -163,6 +211,11 @@ class StringPatternGenerator(ColumnGenerator):
         return np.clip(lengths, self._min, self._max).astype(np.int64)
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         if self._pattern == "uuid":
             return self._uuids(n, rng)
         if self._pattern == "email":
@@ -171,7 +224,9 @@ class StringPatternGenerator(ColumnGenerator):
                 ["example.com", "example.org", "synth.dev", "mail.test"],
                 dtype=object,
             )[rng.integers(0, 4, n)]
-            return np.char.add(np.char.add(local.astype(str), "@"), domains.astype(str)).astype(object)
+            return np.char.add(np.char.add(local.astype(str), "@"), domains.astype(str)).astype(
+                object
+            )
         if self._pattern == "digits":
             return _random_strings(rng, n, self._lengths(n, rng), _DIGITS)
         if self._pattern == "hex":
@@ -211,7 +266,8 @@ class CategoricalGenerator(ColumnGenerator):
         freqs = np.asarray(top_freqs, dtype=np.float64).clip(min=0)
         tail_mass = max(0.0, 1.0 - float(freqs.sum()))
         tail_size = min(
-            max(distinct_count - len(values), 0), self._MAX_TAIL_POOL,
+            max(distinct_count - len(values), 0),
+            self._MAX_TAIL_POOL,
         )
 
         if tail_mass > 1e-9 and tail_size > 0 and tail_generator is not None:
@@ -223,12 +279,16 @@ class CategoricalGenerator(ColumnGenerator):
         total = freqs.sum()
         self._values = np.asarray(values, dtype=object)
         self._probs = (
-            freqs / total if total > 0
-            else np.full(len(values), 1.0 / max(len(values), 1))
+            freqs / total if total > 0 else np.full(len(values), 1.0 / max(len(values), 1))
         )
         self._cum = np.cumsum(self._probs)
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         idx = np.searchsorted(self._cum, rng.random(n), side="right")
         return self._values[np.clip(idx, 0, len(self._values) - 1)]
 
@@ -245,12 +305,18 @@ class KnownValuePoolGenerator(ColumnGenerator):
         self._values = np.asarray(pool if pool else [""], dtype=object)
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         return self._values[rng.integers(0, len(self._values), n)]
 
 
 # ---------------------------------------------------------------------------
 # Unique (non-PK) variants — collision-free BY CONSTRUCTION
 # ---------------------------------------------------------------------------
+
 
 class StratifiedUniqueNumericGenerator(ColumnGenerator):
     """Distinct continuous values that preserve the profiled distribution.
@@ -267,6 +333,11 @@ class StratifiedUniqueNumericGenerator(ColumnGenerator):
         self._total = max(total_rows, 1)
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         idx = batch_start + np.arange(n, dtype=np.float64)
         probs = (idx + rng.random(n) * 0.999) / self._total
         return np.interp(np.clip(probs, 0.0, 1.0), _GRID, self._quantiles)
@@ -283,6 +354,11 @@ class SmallUniquePoolGenerator(ColumnGenerator):
         self._pool = pool[pool_rng.permutation(len(pool))]
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         idx = batch_start + np.arange(n)
         out = np.empty(n, dtype=object)
         in_pool = idx < len(self._pool)
@@ -300,19 +376,27 @@ class CounterSuffixUniqueStringGenerator(ColumnGenerator):
         self._pattern = pattern_class
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         counters = batch_start + np.arange(n)
         if self._pattern == "email":
             return np.array(
-                [f"user{c}@synth.example" for c in counters], dtype=object,
+                [f"user{c}@synth.example" for c in counters],
+                dtype=object,
             )
         if self._pattern == "digits":
             width = max(self._inner._max, len(str(batch_start + n)))
             return np.array(
-                [str(c).zfill(width) for c in counters], dtype=object,
+                [str(c).zfill(width) for c in counters],
+                dtype=object,
             )
         base = self._inner.generate(n, rng=rng, batch_start=batch_start)
         return np.array(
-            [f"{v}-{c}" for v, c in zip(base, counters)], dtype=object,
+            [f"{v}-{c}" for v, c in zip(base, counters, strict=False)],
+            dtype=object,
         )
 
 
@@ -320,8 +404,9 @@ class CounterSuffixUniqueStringGenerator(ColumnGenerator):
 # Factory
 # ---------------------------------------------------------------------------
 
+
 def build_value_generator(
-    profile: "ColumnProfile",
+    profile: ColumnProfile,
     pool_rng: np.random.Generator,
     target_rows: int | None = None,
 ) -> ColumnGenerator:
@@ -350,7 +435,8 @@ def build_value_generator(
         gen = _numeric_generator(profile)
         if profile.uniqueness and profile.quantiles and not profile.is_integer:
             return StratifiedUniqueNumericGenerator(
-                profile.quantiles, stratify_rows,
+                profile.quantiles,
+                stratify_rows,
             )
         return gen
 
@@ -360,7 +446,8 @@ def build_value_generator(
                 # stratified epochs, formatted like the plain generator
                 inner = DatetimeGenerator(profile.quantiles, lb_type)
                 strat = StratifiedUniqueNumericGenerator(
-                    profile.quantiles, stratify_rows,
+                    profile.quantiles,
+                    stratify_rows,
                 )
                 return _ComposedDatetime(strat, inner)
             return DatetimeGenerator(profile.quantiles, lb_type)
@@ -368,16 +455,15 @@ def build_value_generator(
 
     # Strings (and JSON columns without a discovered schema)
     pattern_gen = StringPatternGenerator(
-        profile.pattern_class, profile.min_length,
-        profile.max_length, profile.avg_length,
+        profile.pattern_class,
+        profile.min_length,
+        profile.max_length,
+        profile.avg_length,
     )
     if profile.uniqueness:
         # Small dimension column whose full value set was profiled →
         # permute the real values instead of synthesizing noise.
-        if (
-            profile.top_categories
-            and len(profile.top_categories) >= profile.distinct_count
-        ):
+        if profile.top_categories and len(profile.top_categories) >= profile.distinct_count:
             return SmallUniquePoolGenerator(profile.top_categories, pool_rng)
         return CounterSuffixUniqueStringGenerator(pattern_gen, profile.pattern_class)
     if profile.top_categories:
@@ -404,22 +490,32 @@ class _ComposedDatetime(ColumnGenerator):
     """Stratified-unique epochs rendered through DatetimeGenerator's formatter."""
 
     def __init__(
-        self, strat: StratifiedUniqueNumericGenerator, formatter: DatetimeGenerator,
+        self,
+        strat: StratifiedUniqueNumericGenerator,
+        formatter: DatetimeGenerator,
     ) -> None:
         self._strat = strat
         self._formatter = formatter
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         epochs = self._strat.generate(n, rng=rng, batch_start=batch_start)
         return self._formatter._format(epochs)
 
 
-def _numeric_generator(profile: "ColumnProfile") -> ColumnGenerator:
+def _numeric_generator(profile: ColumnProfile) -> ColumnGenerator:
     if profile.quantiles:
         return NumericQuantileGenerator(profile.quantiles, profile.is_integer)
     if profile.mean_value is not None and profile.min_value is not None:
         return GaussianFallbackGenerator(
-            profile.mean_value, profile.stddev_value,
-            profile.min_value, profile.max_value, profile.is_integer,
+            profile.mean_value,
+            profile.stddev_value,
+            profile.min_value,
+            profile.max_value,
+            profile.is_integer,
         )
     return ConstantGenerator(0)

@@ -1,4 +1,5 @@
 """Tests for MongoDBConfig and MongoDBConnector."""
+
 from __future__ import annotations
 
 import os
@@ -18,7 +19,6 @@ from app.connectors.mongodb.client import (
 
 
 class TestMapBsonType:
-
     @pytest.mark.parametrize(
         ("value", "expected"),
         [
@@ -55,7 +55,6 @@ class TestMapBsonType:
 
 
 class TestMongoDBConfig:
-
     def test_connect_rejects_bad_uri(self):
         config = MongoDBConfig(uri="mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=500")
         with pytest.raises(ConnectorError, match="Could not connect to MongoDB"):
@@ -82,17 +81,21 @@ def seeded_mongodb(mongodb_config: MongoDBConfig):
     try:
         db.drop_collection("users")
         db.drop_collection("orders")
-        db["users"].insert_many([
-            {"_id": 1, "email": "a@x.com", "country": "US", "is_active": True},
-            {"_id": 2, "email": "b@x.com", "country": "DE", "is_active": False},
-            {"_id": 3, "email": "c@x.com", "country": "US", "is_active": True},
-        ])
-        db["orders"].insert_many([
-            {"_id": 1, "user_id": 1, "amount": 10.0, "status": "open"},
-            {"_id": 2, "user_id": 1, "amount": 20.0, "status": "shipped"},
-            {"_id": 3, "user_id": 1, "amount": 30.0, "status": "shipped"},
-            {"_id": 4, "user_id": 2, "amount": 5.0, "status": "open"},
-        ])
+        db["users"].insert_many(
+            [
+                {"_id": 1, "email": "a@x.com", "country": "US", "is_active": True},
+                {"_id": 2, "email": "b@x.com", "country": "DE", "is_active": False},
+                {"_id": 3, "email": "c@x.com", "country": "US", "is_active": True},
+            ]
+        )
+        db["orders"].insert_many(
+            [
+                {"_id": 1, "user_id": 1, "amount": 10.0, "status": "open"},
+                {"_id": 2, "user_id": 1, "amount": 20.0, "status": "shipped"},
+                {"_id": 3, "user_id": 1, "amount": 30.0, "status": "shipped"},
+                {"_id": 4, "user_id": 2, "amount": 5.0, "status": "open"},
+            ]
+        )
         yield mongodb_config
     finally:
         db.drop_collection("users")
@@ -102,7 +105,6 @@ def seeded_mongodb(mongodb_config: MongoDBConfig):
 
 @pytest.mark.integration
 class TestMongoDBConnectorIntegration:
-
     def test_connection(self, mongodb_config: MongoDBConfig):
         connector = MongoDBConnector(mongodb_config)
         assert connector.test_connection() is True
@@ -126,7 +128,9 @@ class TestMongoDBConnectorIntegration:
     def test_describe_table(self, seeded_mongodb: MongoDBConfig):
         connector = MongoDBConnector(seeded_mongodb)
         fields = connector.describe_table(
-            "synthlayer_test", DEFAULT_SCHEMA, "users",
+            "synthlayer_test",
+            DEFAULT_SCHEMA,
+            "users",
         )
         by_name = {f.name: f for f in fields}
         assert by_name["_id"].is_primary_key is True
@@ -139,13 +143,17 @@ class TestMongoDBConnectorIntegration:
         connector = MongoDBConnector(seeded_mongodb)
         with pytest.raises(ConnectorError, match="not found"):
             connector.describe_table(
-                "synthlayer_test", DEFAULT_SCHEMA, "no_such_collection",
+                "synthlayer_test",
+                DEFAULT_SCHEMA,
+                "no_such_collection",
             )
 
     def test_describe_orders_amount(self, seeded_mongodb: MongoDBConfig):
         connector = MongoDBConnector(seeded_mongodb)
         fields = connector.describe_table(
-            "synthlayer_test", DEFAULT_SCHEMA, "orders",
+            "synthlayer_test",
+            DEFAULT_SCHEMA,
+            "orders",
         )
         amount = next(f for f in fields if f.name == "amount")
         assert amount.data_type == "FLOAT"

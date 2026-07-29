@@ -4,11 +4,11 @@ uniqueness detection, FK fan-out profiling, JSON type_mix, and the
 pluggable ProfileProvider — exercised against a real temp SQLite database
 (no mocks).
 """
+
 from __future__ import annotations
 
 import json
 import sqlite3
-import uuid
 
 import pytest
 
@@ -16,17 +16,16 @@ from app.connectors.base import ConnectorProfileProvider, ProfileProvider
 from app.connectors.snowflake.profiler import (
     PERCENTILE_GRID,
     ColumnProfile,
-    RelationshipProfile,
     classify_pattern,
     derive_generation_hints,
 )
 from app.connectors.sqlite.client import SQLiteConnector
 from app.connectors.sqlite.profiler import SQLiteProfiler
 
-
 # ---------------------------------------------------------------------------
 # Fixture: realistic relational schema with PK/FK skew + JSON polymorphism
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture(scope="module")
 def seeded_db(tmp_path_factory):
@@ -48,6 +47,7 @@ def seeded_db(tmp_path_factory):
         );
     """)
     rng_state = 12345
+
     def lcg():  # deterministic pseudo-random without random module seeding ambiguity
         nonlocal rng_state
         rng_state = (rng_state * 1103515245 + 12345) % (2**31)
@@ -77,14 +77,25 @@ def seeded_db(tmp_path_factory):
         for _ in range(n):
             # polymorphic JSON: "code" is int on ~40% of rows, string otherwise
             code = oid * 7 if lcg() < 0.4 else f"C-{oid:05d}"
-            props = json.dumps({
-                "browser": ["Chrome", "Firefox", "Safari"][oid % 3],
-                "code": code,
-            }) if lcg() < 0.9 else None
-            orders.append((
-                oid, i, round(10 + lcg() * 990, 2),
-                ["open", "shipped", "returned"][oid % 3], props,
-            ))
+            props = (
+                json.dumps(
+                    {
+                        "browser": ["Chrome", "Firefox", "Safari"][oid % 3],
+                        "code": code,
+                    }
+                )
+                if lcg() < 0.9
+                else None
+            )
+            orders.append(
+                (
+                    oid,
+                    i,
+                    round(10 + lcg() * 990, 2),
+                    ["open", "shipped", "returned"][oid % 3],
+                    props,
+                )
+            )
             oid += 1
     conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?)", orders)
     conn.commit()
@@ -96,6 +107,7 @@ def seeded_db(tmp_path_factory):
 def config(seeded_db):
     class Cfg:
         db_path = seeded_db
+
     return Cfg()
 
 
@@ -105,7 +117,9 @@ def profiles(config):
     return {
         p.table_name: p
         for p in profiler.profile_tables(
-            "main", "main", ["users", "orders"],
+            "main",
+            "main",
+            ["users", "orders"],
             column_types_map={
                 "users": {"signup_date": "TIMESTAMP", "is_active": "BOOLEAN"},
             },
@@ -117,8 +131,8 @@ def profiles(config):
 # Column enrichment
 # ---------------------------------------------------------------------------
 
-class TestQuantileSketch:
 
+class TestQuantileSketch:
     def test_numeric_quantiles_collected(self, profiles):
         amount = profiles["orders"].get_column("amount")
         assert amount.quantiles is not None
@@ -141,7 +155,6 @@ class TestQuantileSketch:
 
 
 class TestPatternAndUniqueness:
-
     def test_email_pattern_detected(self, profiles):
         email = profiles["users"].get_column("email")
         assert email.pattern_class == "email"
@@ -173,8 +186,12 @@ class TestDeriveHintsStandalone:
 
     def test_uuid_strategy(self):
         p = ColumnProfile(
-            column_name="id", data_type="VARCHAR", total_rows=100,
-            null_count=0, null_rate=0.0, distinct_count=100,
+            column_name="id",
+            data_type="VARCHAR",
+            total_rows=100,
+            null_count=0,
+            null_rate=0.0,
+            distinct_count=100,
             cardinality_ratio=1.0,
         )
         p.pattern_class = "uuid"
@@ -192,8 +209,8 @@ class TestDeriveHintsStandalone:
 # JSON type_mix
 # ---------------------------------------------------------------------------
 
-class TestJsonTypeMix:
 
+class TestJsonTypeMix:
     def test_polymorphic_path_records_type_mix(self, profiles):
         schemas = profiles["orders"].json_schemas
         assert "properties" in schemas
@@ -204,9 +221,7 @@ class TestJsonTypeMix:
 
     def test_monotype_path(self, profiles):
         schemas = profiles["orders"].json_schemas
-        browser = next(
-            f for f in schemas["properties"].fields if f.key_path == "browser"
-        )
+        browser = next(f for f in schemas["properties"].fields if f.key_path == "browser")
         assert browser.type_mix == {"string": pytest.approx(1.0)}
         assert browser.top_values  # low cardinality → categorical values kept
 
@@ -215,16 +230,18 @@ class TestJsonTypeMix:
 # Relationship fan-out
 # ---------------------------------------------------------------------------
 
-class TestRelationshipProfiling:
 
+class TestRelationshipProfiling:
     def test_fanout_distribution(self, config):
         profiler = SQLiteProfiler(config)
         rels = profiler.profile_relationships(
-            "main", "main", [("users", "user_id", "orders", "user_id")],
+            "main",
+            "main",
+            [("users", "user_id", "orders", "user_id")],
         )
         assert len(rels) == 1
         rp = rels[0]
-        assert rp.fanout_max == 50.0           # the hot user
+        assert rp.fanout_max == 50.0  # the hot user
         assert rp.fanout_min >= 1.0
         assert len(rp.fanout_quantiles) == len(PERCENTILE_GRID)
         assert rp.fanout_quantiles[-1] == 50.0
@@ -240,14 +257,16 @@ class TestRelationshipProfiling:
 # ProfileProvider plumbing
 # ---------------------------------------------------------------------------
 
-class TestProfileProvider:
 
+class TestProfileProvider:
     def test_connector_provider_delegates(self, config):
         provider = ConnectorProfileProvider(SQLiteProfiler(config))
         tables = provider.get_table_profiles("main", "main", ["users"])
         assert tables[0].table_name == "users"
         rels = provider.get_relationship_profiles(
-            "main", "main", [("users", "user_id", "orders", "user_id")],
+            "main",
+            "main",
+            [("users", "user_id", "orders", "user_id")],
         )
         assert len(rels) == 1
 
@@ -257,27 +276,47 @@ class TestProfileProvider:
                 raise NotImplementedError
 
         provider = ConnectorProfileProvider(MinimalProfiler())
-        assert provider.get_relationship_profiles(
-            "main", "main", [("a", "id", "b", "a_id")],
-        ) == []
+        assert (
+            provider.get_relationship_profiles(
+                "main",
+                "main",
+                [("a", "id", "b", "a_id")],
+            )
+            == []
+        )
 
     def test_custom_provider_is_pluggable(self):
         """An external profiling system only needs to implement the ABC."""
+
         class CatalogBackedProvider(ProfileProvider):
-            def get_table_profiles(self, database, schema, table_names,
-                                   column_types_map=None):
-                cols = [ColumnProfile(
-                    column_name="id", data_type="INTEGER", total_rows=10,
-                    null_count=0, null_rate=0.0, distinct_count=10,
-                    cardinality_ratio=1.0, min_value=1, max_value=10,
-                )]
+            def get_table_profiles(self, database, schema, table_names, column_types_map=None):
+                cols = [
+                    ColumnProfile(
+                        column_name="id",
+                        data_type="INTEGER",
+                        total_rows=10,
+                        null_count=0,
+                        null_rate=0.0,
+                        distinct_count=10,
+                        cardinality_ratio=1.0,
+                        min_value=1,
+                        max_value=10,
+                    )
+                ]
                 for c in cols:
                     derive_generation_hints(c)
                 from app.connectors.snowflake.profiler import TableProfile
-                return [TableProfile(
-                    table_name=t, schema_name=schema, database=database,
-                    total_rows=10, columns=cols,
-                ) for t in table_names]
+
+                return [
+                    TableProfile(
+                        table_name=t,
+                        schema_name=schema,
+                        database=database,
+                        total_rows=10,
+                        columns=cols,
+                    )
+                    for t in table_names
+                ]
 
             def get_relationship_profiles(self, database, schema, rel_specs):
                 return []

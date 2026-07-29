@@ -3,6 +3,7 @@ Connector-specific Pydantic schemas.
 Re-exported via app/schemas/__init__.py — consumers use:
   from app.schemas import SnowflakeCredentials, ImportRequest, ...
 """
+
 from __future__ import annotations
 
 from typing import Literal
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class SnowflakeCredentials(BaseModel):
     """Snowflake connection credentials — never persisted to disk or DB."""
+
     connector_type: Literal["snowflake"] = "snowflake"
     account: str = Field(..., description="Snowflake account identifier, e.g. 'myorg-myaccount'")
     user: str
@@ -23,6 +25,7 @@ class SnowflakeCredentials(BaseModel):
 
 class SQLiteCredentials(BaseModel):
     """SQLite connection credentials — path to a local .db file."""
+
     connector_type: Literal["sqlite"] = "sqlite"
     db_path: str = Field(..., description="Absolute or relative path to the SQLite .db file")
     database: str = Field(default="main", description="Logical database name (default: main)")
@@ -31,6 +34,7 @@ class SQLiteCredentials(BaseModel):
 
 class PostgresCredentials(BaseModel):
     """PostgreSQL connection credentials — never persisted to disk or DB."""
+
     connector_type: Literal["postgres"] = "postgres"
     host: str
     port: int = Field(default=5432, ge=1, le=65535)
@@ -45,6 +49,7 @@ class PostgresCredentials(BaseModel):
 
 class MySQLCredentials(BaseModel):
     """MySQL connection credentials — never persisted to disk or DB."""
+
     connector_type: Literal["mysql"] = "mysql"
     host: str
     port: int = Field(default=3306, ge=1, le=65535)
@@ -56,12 +61,15 @@ class MySQLCredentials(BaseModel):
 
 class TableSelector(BaseModel):
     """Selects a set of tables from one database.schema for import."""
+
     database: str
-    schema_name: str          # "schema" is a reserved name in Pydantic v2
+    schema_name: str  # "schema" is a reserved name in Pydantic v2
     tables: list[str]
 
 
 class SnowflakeTestResponse(BaseModel):
+    """Snowflake Test Response. Extends BaseModel."""
+
     success: bool
     message: str
     databases: list[str] | None = None
@@ -69,6 +77,7 @@ class SnowflakeTestResponse(BaseModel):
 
 class TableInfoSchema(BaseModel):
     """API-visible representation of a warehouse table."""
+
     model_config = ConfigDict(populate_by_name=True)
 
     name: str
@@ -79,12 +88,16 @@ class TableInfoSchema(BaseModel):
 
 
 class IntrospectRequest(BaseModel):
+    """Introspect Request. Extends BaseModel."""
+
     credentials: SnowflakeCredentials
     database: str
     schema_name: str
 
 
 class InferRelationshipsRequest(BaseModel):
+    """Infer Relationships Request. Extends BaseModel."""
+
     credentials: SnowflakeCredentials
     database: str
     schema_name: str
@@ -94,6 +107,8 @@ class InferRelationshipsRequest(BaseModel):
 
 
 class InferredRelationshipSchema(BaseModel):
+    """Inferred Relationship Schema. Extends BaseModel."""
+
     source_table: str
     source_column: str
     target_table: str
@@ -103,12 +118,16 @@ class InferredRelationshipSchema(BaseModel):
 
 
 class InferRelationshipsResponse(BaseModel):
+    """Infer Relationships Response. Extends BaseModel."""
+
     relationships: list[InferredRelationshipSchema]
     queries_analysed: int
     lookback_days: int
 
 
 class ImportRequest(BaseModel):
+    """Import Request. Extends BaseModel."""
+
     credentials: SnowflakeCredentials
     selections: list[TableSelector]
     infer_relationships: bool = True
@@ -117,29 +136,38 @@ class ImportRequest(BaseModel):
 
 
 class ImportResponse(BaseModel):
+    """Import Response. Extends BaseModel."""
+
     datasets_created: int
     relationships_created: int
     dataset_ids: list[str]
-    warnings: list[str]       # e.g. "Query log access denied, relationships skipped"
+    warnings: list[str]  # e.g. "Query log access denied, relationships skipped"
 
 
 # ---------------------------------------------------------------------------
 # SQLite-specific request schemas
 # ---------------------------------------------------------------------------
 
+
 class SQLiteTestResponse(BaseModel):
+    """Sqlite Test Response. Extends BaseModel."""
+
     success: bool
     message: str
     tables: list[str] | None = None
 
 
 class SQLiteIntrospectRequest(BaseModel):
+    """Sqlite Introspect Request. Extends BaseModel."""
+
     credentials: SQLiteCredentials
     database: str = "main"
     schema_name: str = "main"
 
 
 class SQLiteImportRequest(BaseModel):
+    """Sqlite Import Request. Extends BaseModel."""
+
     credentials: SQLiteCredentials
     database: str = "main"
     schema_name: str = "main"
@@ -150,19 +178,26 @@ class SQLiteImportRequest(BaseModel):
 # PostgreSQL-specific request schemas
 # ---------------------------------------------------------------------------
 
+
 class PostgresTestResponse(BaseModel):
+    """Postgres Test Response. Extends BaseModel."""
+
     success: bool
     message: str
     databases: list[str] | None = None
 
 
 class PostgresIntrospectRequest(BaseModel):
+    """Postgres Introspect Request. Extends BaseModel."""
+
     credentials: PostgresCredentials
     database: str
     schema_name: str = Field(default="public")
 
 
 class PostgresInferRelationshipsRequest(BaseModel):
+    """Postgres Infer Relationships Request. Extends BaseModel."""
+
     credentials: PostgresCredentials
     database: str
     schema_name: str = Field(default="public")
@@ -171,6 +206,8 @@ class PostgresInferRelationshipsRequest(BaseModel):
 
 
 class PostgresImportRequest(BaseModel):
+    """Postgres Import Request. Extends BaseModel."""
+
     credentials: PostgresCredentials
     database: str
     schema_name: str = Field(default="public")
@@ -183,13 +220,18 @@ class PostgresImportRequest(BaseModel):
 # MySQL-specific request schemas
 # ---------------------------------------------------------------------------
 
+
 class MySQLTestResponse(BaseModel):
+    """My Sqltest Response. Extends BaseModel."""
+
     success: bool
     message: str
     databases: list[str] | None = None
 
 
 class MySQLIntrospectRequest(BaseModel):
+    """My Sqlintrospect Request. Extends BaseModel."""
+
     credentials: MySQLCredentials
     database: str
     schema_name: str = Field(
@@ -199,6 +241,8 @@ class MySQLIntrospectRequest(BaseModel):
 
 
 class MySQLInferRelationshipsRequest(BaseModel):
+    """My Sqlinfer Relationships Request. Extends BaseModel."""
+
     credentials: MySQLCredentials
     database: str
     schema_name: str = Field(default="")
@@ -207,6 +251,8 @@ class MySQLInferRelationshipsRequest(BaseModel):
 
 
 class MySQLImportRequest(BaseModel):
+    """My Sqlimport Request. Extends BaseModel."""
+
     credentials: MySQLCredentials
     database: str
     schema_name: str = Field(default="")
@@ -219,8 +265,10 @@ class MySQLImportRequest(BaseModel):
 # MongoDB-specific request schemas
 # ---------------------------------------------------------------------------
 
+
 class MongoDBCredentials(BaseModel):
     """MongoDB connection credentials — never persisted to disk or DB."""
+
     connector_type: Literal["mongodb"] = "mongodb"
     uri: str = Field(
         ...,
@@ -229,12 +277,16 @@ class MongoDBCredentials(BaseModel):
 
 
 class MongoDBTestResponse(BaseModel):
+    """Mongo Dbtest Response. Extends BaseModel."""
+
     success: bool
     message: str
     databases: list[str] | None = None
 
 
 class MongoDBIntrospectRequest(BaseModel):
+    """Mongo Dbintrospect Request. Extends BaseModel."""
+
     credentials: MongoDBCredentials
     database: str
     schema_name: str = Field(
@@ -244,6 +296,8 @@ class MongoDBIntrospectRequest(BaseModel):
 
 
 class MongoDBInferRelationshipsRequest(BaseModel):
+    """Mongo Dbinfer Relationships Request. Extends BaseModel."""
+
     credentials: MongoDBCredentials
     database: str
     schema_name: str = Field(default="default")
@@ -252,6 +306,8 @@ class MongoDBInferRelationshipsRequest(BaseModel):
 
 
 class MongoDBImportRequest(BaseModel):
+    """Mongo Dbimport Request. Extends BaseModel."""
+
     credentials: MongoDBCredentials
     database: str
     schema_name: str = Field(default="default")

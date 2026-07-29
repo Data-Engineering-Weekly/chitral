@@ -1,6 +1,6 @@
-import { useCallback } from 'react';
+import { useCallback, type Dispatch, type SetStateAction } from 'react';
 import ELK from 'elkjs/lib/elk.bundled.js';
-import { useReactFlow } from '@xyflow/react';
+import { useReactFlow, type Node } from '@xyflow/react';
 
 const elk = new ELK();
 
@@ -13,8 +13,15 @@ const defaultOptions = {
     'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
 };
 
-export const useLayout = () => {
-    const { getNodes, getEdges, setNodes, fitView } = useReactFlow();
+type SetNodes = Dispatch<SetStateAction<Node[]>>;
+
+/**
+ * ELK auto-layout. Pass the ``setNodes`` from ``useNodesState`` so updates
+ * hit the controlled ``nodes={nodes}`` state (``useReactFlow().setNodes``
+ * alone is unreliable in controlled mode).
+ */
+export const useLayout = (setNodes: SetNodes) => {
+    const { getNodes, getEdges, fitView } = useReactFlow();
 
     const onLayout = useCallback(async (direction = 'RIGHT') => {
         const nodes = getNodes();
@@ -25,15 +32,24 @@ export const useLayout = () => {
             'elk.direction': direction,
         };
 
+        // Layout visible nodes; keep hidden ones in place for when the filter clears.
+        const layoutTargets = nodes.filter(n => !n.hidden);
+        const layoutTargetIds = new Set(layoutTargets.map(n => n.id));
+        const layoutEdges = edges.filter(
+            e => !e.hidden
+                && layoutTargetIds.has(e.source)
+                && layoutTargetIds.has(e.target),
+        );
+
         const graph = {
             id: 'root',
             layoutOptions,
-            children: nodes.map((node) => ({
+            children: layoutTargets.map((node) => ({
                 id: node.id,
                 width: node.type === 'dataset' ? 240 : 180,
                 height: node.type === 'dataset' ? 200 : 50,
             })),
-            edges: edges.map((edge) => ({
+            edges: layoutEdges.map((edge) => ({
                 id: edge.id,
                 sources: [edge.source],
                 targets: [edge.target],
@@ -42,17 +58,18 @@ export const useLayout = () => {
 
         try {
             const layout = await elk.layout(graph);
-            const layoutNodes = nodes.map((node) => {
-                const layoutNode = layout.children?.find((n) => n.id === node.id);
-                if (layoutNode) {
-                    return { ...node, position: { x: layoutNode.x!, y: layoutNode.y! } };
-                }
-                return node;
-            });
+            const positions = new Map(
+                (layout.children ?? []).map(n => [n.id, { x: n.x ?? 0, y: n.y ?? 0 }]),
+            );
 
-            setNodes(layoutNodes);
+            setNodes((prev) =>
+                prev.map((node) => {
+                    const pos = positions.get(node.id);
+                    if (!pos) return node;
+                    return { ...node, position: pos };
+                }),
+            );
 
-            // Fit view with animation after layout
             window.requestAnimationFrame(() => {
                 fitView({ duration: 800 });
             });

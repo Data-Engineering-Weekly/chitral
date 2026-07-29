@@ -12,6 +12,7 @@ Namespace conventions:
   ("fanout", parent_table, child_table, child_column) — FK fan-out weights
   ("json",   table, column, batch_idx)  — JSON structural sampling
 """
+
 from __future__ import annotations
 
 import hashlib

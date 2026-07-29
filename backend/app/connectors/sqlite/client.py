@@ -8,6 +8,7 @@ mapped to SynthLayer canonical types.
 
 TEXT columns that contain valid JSON are auto-detected and reported as VARIANT.
 """
+
 from __future__ import annotations
 
 import json
@@ -46,6 +47,8 @@ def _map_sqlite_type(raw: str) -> str:
 
 @dataclass
 class SQLiteConfig:
+    """Sqlite Config."""
+
     db_path: str
     database: str = "main"
     schema: str = "main"
@@ -85,7 +88,9 @@ class SQLiteConnector(BaseConnector):
         return cursor.fetchone()[0] > 0
 
     def _get_meta_types(
-        self, conn: sqlite3.Connection, table: str,
+        self,
+        conn: sqlite3.Connection,
+        table: str,
     ) -> dict[str, dict[str, Any]]:
         """Return {col_name_upper: {data_type, is_pk, ...}} from the metadata table."""
         if not self._has_meta_table(conn):
@@ -109,6 +114,11 @@ class SQLiteConnector(BaseConnector):
     # ------------------------------------------------------------------
 
     def test_connection(self) -> bool:
+        """Test test connection.
+
+        Returns:
+            bool.
+        """
         conn = self._get_connection()
         try:
             conn.execute("SELECT 1")
@@ -117,6 +127,11 @@ class SQLiteConnector(BaseConnector):
             conn.close()
 
     def list_databases(self) -> list[str]:
+        """List list databases.
+
+        Returns:
+            list[str].
+        """
         conn = self._get_connection()
         try:
             rows = conn.execute("PRAGMA database_list").fetchall()
@@ -125,9 +140,26 @@ class SQLiteConnector(BaseConnector):
             conn.close()
 
     def list_schemas(self, database: str) -> list[str]:
+        """List list schemas.
+
+        Args:
+            database: str.
+
+        Returns:
+            list[str].
+        """
         return ["main"]
 
     def list_tables(self, database: str, schema: str) -> list[TableInfo]:
+        """List list tables.
+
+        Args:
+            database: str.
+            schema: str.
+
+        Returns:
+            list[TableInfo].
+        """
         conn = self._get_connection()
         try:
             rows = conn.execute(
@@ -139,20 +171,30 @@ class SQLiteConnector(BaseConnector):
             tables: list[TableInfo] = []
             for row in rows:
                 table_name = row[0]
-                count_row = conn.execute(
-                    f'SELECT COUNT(*) FROM "{table_name}"'
-                ).fetchone()
-                tables.append(TableInfo(
-                    name=table_name,
-                    schema=schema,
-                    database=database,
-                    row_count=count_row[0] if count_row else 0,
-                ))
+                count_row = conn.execute(f'SELECT COUNT(*) FROM "{table_name}"').fetchone()
+                tables.append(
+                    TableInfo(
+                        name=table_name,
+                        schema=schema,
+                        database=database,
+                        row_count=count_row[0] if count_row else 0,
+                    )
+                )
             return tables
         finally:
             conn.close()
 
     def describe_table(self, database: str, schema: str, table: str) -> list[FieldInfo]:
+        """Handle describe table.
+
+        Args:
+            database: str.
+            schema: str.
+            table: str.
+
+        Returns:
+            list[FieldInfo].
+        """
         conn = self._get_connection()
         try:
             pragma_rows = conn.execute(f'PRAGMA table_info("{table}")').fetchall()
@@ -185,13 +227,15 @@ class SQLiteConnector(BaseConnector):
                     if data_type == "VARCHAR":
                         text_cols.append(col_name)
 
-                fields.append(FieldInfo(
-                    name=col_name,
-                    data_type=data_type,
-                    is_nullable=is_nullable,
-                    is_primary_key=is_pk,
-                    is_unique=col_name in unique_cols,
-                ))
+                fields.append(
+                    FieldInfo(
+                        name=col_name,
+                        data_type=data_type,
+                        is_nullable=is_nullable,
+                        is_primary_key=is_pk,
+                        is_unique=col_name in unique_cols,
+                    )
+                )
 
             if text_cols and not meta_types:
                 json_cols = detect_json_columns(conn, table, text_cols)
@@ -215,7 +259,7 @@ def _get_unique_columns(conn: sqlite3.Connection, table: str) -> set[str]:
             cols = conn.execute(f'PRAGMA index_info("{idx[1]}")').fetchall()
             if len(cols) == 1:
                 unique.add(cols[0][2])
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return unique
 
@@ -233,18 +277,18 @@ def detect_json_columns(
         safe = f'"{col_name}"'
         try:
             rows = conn.execute(
-                f"SELECT {safe} FROM \"{table}\" "
+                f'SELECT {safe} FROM "{table}" '
                 f"WHERE {safe} IS NOT NULL AND {safe} != '' "
                 f"LIMIT {sample_size}",
             ).fetchall()
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
         if not rows:
             continue
         json_count = 0
         for (val,) in rows:
             s = str(val).strip()
-            if s and s[0] in ('{', '['):
+            if s and s[0] in ("{", "["):
                 try:
                     json.loads(s)
                     json_count += 1
@@ -254,6 +298,9 @@ def detect_json_columns(
             detected.add(col_name)
             logger.info(
                 "Auto-detected JSON column: %s.%s (%d/%d sampled rows are valid JSON)",
-                table, col_name, json_count, len(rows),
+                table,
+                col_name,
+                json_count,
+                len(rows),
             )
     return detected

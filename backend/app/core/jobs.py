@@ -11,17 +11,20 @@ metadata (status, score, error) is kept for 24 hours for status polling.
 Scope: in-process only. If the server restarts, all jobs are lost.
 A persistent queue (Celery + Redis) is deferred to a future phase.
 """
+
 from __future__ import annotations
 
 import threading
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from enum import Enum
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from typing import Any
 
 
-class JobStatus(str, Enum):
+class JobStatus(StrEnum):
+    """Job Status. Extends str, Enum."""
+
     PENDING = "pending"
     RUNNING = "running"
     DONE = "done"
@@ -30,26 +33,28 @@ class JobStatus(str, Enum):
 
 @dataclass
 class Job:
+    """Job."""
+
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     status: JobStatus = JobStatus.PENDING
-    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-    updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     progress_message: str = ""
     progress_step: str | None = None  # structured stage id for UI step indicators
     quality_score: float | None = None
     diagnostic_warnings: list[str] = field(default_factory=list)
     error: str | None = None
-    engine: str | None = None   # "profile"
-    seed: int | None = None     # effective seed for reproducible reruns
+    engine: str | None = None  # "profile"
+    seed: int | None = None  # effective seed for reproducible reruns
     artifact_dir: str | None = None  # disk-backed Parquet artifacts
-    sink_name: str | None = None     # sink connection the job writes into
+    sink_name: str | None = None  # sink connection the job writes into
 
 
 class JobStore:
     """Thread-safe in-memory job registry."""
 
-    _RESULT_TTL = timedelta(hours=1)    # remove artifact dirs after this
-    _JOB_TTL = timedelta(hours=24)      # discard job metadata after this
+    _RESULT_TTL = timedelta(hours=1)  # remove artifact dirs after this
+    _JOB_TTL = timedelta(hours=24)  # discard job metadata after this
 
     def __init__(self) -> None:
         self._jobs: dict[str, Job] = {}
@@ -85,7 +90,7 @@ class JobStore:
             for key, value in kwargs.items():
                 if hasattr(job, key):
                     setattr(job, key, value)
-            job.updated_at = datetime.now(timezone.utc)
+            job.updated_at = datetime.now(UTC)
 
     # ------------------------------------------------------------------
     # TTL cleanup
@@ -93,7 +98,7 @@ class JobStore:
 
     def _cleanup(self) -> None:
         """Remove artifact dirs for old jobs; remove very old job metadata."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         dirs_to_remove: list[str] = []
         with self._lock:
             to_delete = []
@@ -113,18 +118,21 @@ class JobStore:
         # Filesystem work outside the lock
         if dirs_to_remove:
             from app.core.artifacts import delete_job_dir
+
             for d in dirs_to_remove:
                 delete_job_dir(d)
 
     def _start_cleanup_thread(self) -> None:
         """Start a daemon thread that runs _cleanup() every 15 minutes."""
+
         def _loop() -> None:
             import time
+
             while True:
                 time.sleep(900)  # 15 minutes
                 try:
                     self._cleanup()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass  # never crash the cleanup thread
 
         t = threading.Thread(target=_loop, daemon=True, name="job-store-cleanup")

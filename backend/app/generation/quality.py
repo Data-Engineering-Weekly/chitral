@@ -12,6 +12,7 @@ comparing collected stats to the source ColumnProfile:
   - PK / unique columns: generated distinct count must equal the non-null
     count — a violation is a hard failure (column scores 0)
 """
+
 from __future__ import annotations
 
 from collections import Counter
@@ -41,7 +42,10 @@ class StatsCollector:
     """
 
     def __init__(
-        self, column_name: str, track_unique: bool = False, role: str = "value",
+        self,
+        column_name: str,
+        track_unique: bool = False,
+        role: str = "value",
     ) -> None:
         self.column_name = column_name
         self.role = role
@@ -58,6 +62,15 @@ class StatsCollector:
         self._bool_count = 0
 
     def observe(self, values: np.ndarray, null_mask: np.ndarray | None) -> None:
+        """Handle ``observe``.
+
+        Args:
+            values: np.ndarray.
+            null_mask: np.ndarray | None.
+
+        Returns:
+            None.
+        """
         n = len(values)
         self.count += n
         if null_mask is not None and null_mask.any():
@@ -108,18 +121,38 @@ class StatsCollector:
 
     @property
     def null_rate(self) -> float:
+        """Handle null rate.
+
+        Returns:
+            float.
+        """
         return self.null_count / self.count if self.count else 0.0
 
     @property
     def true_rate(self) -> float | None:
+        """Handle true rate.
+
+        Returns:
+            float | None.
+        """
         return self._true_count / self._bool_count if self._bool_count else None
 
     def quantiles(self) -> np.ndarray | None:
+        """Handle ``quantiles``.
+
+        Returns:
+            np.ndarray | None.
+        """
         if self._reservoir is None or len(self._reservoir) == 0:
             return None
         return np.quantile(self._reservoir, _GRID)
 
     def category_freqs(self) -> dict | None:
+        """Handle category freqs.
+
+        Returns:
+            dict | None.
+        """
         if not self._counter:
             return None
         total = sum(self._counter.values())
@@ -134,8 +167,7 @@ class TupleUniqueCollector:
     reports verified_by_construction.
     """
 
-    def __init__(self, table: str, columns: list[str],
-                 cap: int = _UNIQUE_TRACK_CAP) -> None:
+    def __init__(self, table: str, columns: list[str], cap: int = _UNIQUE_TRACK_CAP) -> None:
         self.key = f"{table}: unique({', '.join(columns)})"
         self._cap = cap
         self._seen: set | None = set()
@@ -143,9 +175,17 @@ class TupleUniqueCollector:
         self.verified_by_construction = False
 
     def observe(self, column_arrays: list[np.ndarray]) -> None:
+        """Handle ``observe``.
+
+        Args:
+            column_arrays: list[np.ndarray].
+
+        Returns:
+            None.
+        """
         if self._seen is None:
             return
-        for tup in zip(*column_arrays):
+        for tup in zip(*column_arrays, strict=False):
             if tup in self._seen:
                 self.duplicates += 1
             else:
@@ -179,10 +219,10 @@ class PairOrderCollector:
 
 
 def evaluate(
-    profiles_by_column: "dict[str, ColumnProfile]",
+    profiles_by_column: dict[str, ColumnProfile],
     collectors: dict[str, StatsCollector],
-    pair_collectors: "list[PairOrderCollector] | None" = None,
-    tuple_collectors: "list[TupleUniqueCollector] | None" = None,
+    pair_collectors: list[PairOrderCollector] | None = None,
+    tuple_collectors: list[TupleUniqueCollector] | None = None,
 ) -> tuple[float, list[str]]:
     """Score 0-100 with per-column warnings for anything under 80."""
     scores: list[float] = []
@@ -226,22 +266,25 @@ def evaluate(
             scores.append(100.0)
             continue
 
-        col_scores.append((
-            max(0.0, 1.0 - abs(collector.null_rate - profile.null_rate) * 5),
-            1.0,
-        ))
+        col_scores.append(
+            (
+                max(0.0, 1.0 - abs(collector.null_rate - profile.null_rate) * 5),
+                1.0,
+            )
+        )
 
         if is_boolean(profile.data_type):
             gen_rate = collector.true_rate
             if gen_rate is not None and profile.true_rate is not None:
-                col_scores.append((
-                    max(0.0, 1.0 - abs(gen_rate - profile.true_rate) * 2),
-                    3.0,
-                ))
+                col_scores.append(
+                    (
+                        max(0.0, 1.0 - abs(gen_rate - profile.true_rate) * 2),
+                        3.0,
+                    )
+                )
         elif (
-            (is_numerical(profile.data_type) or is_datetime(profile.data_type))
-            and profile.quantiles
-        ):
+            is_numerical(profile.data_type) or is_datetime(profile.data_type)
+        ) and profile.quantiles:
             gen_q = collector.quantiles()
             if gen_q is not None:
                 prof_q = np.asarray(profile.quantiles, dtype=np.float64)
@@ -255,7 +298,9 @@ def evaluate(
                 tv = 0.5 * sum(
                     abs(gen_freqs.get(cat, 0.0) - freq)
                     for cat, freq in zip(
-                        profile.top_categories, profile.top_category_freqs,
+                        profile.top_categories,
+                        profile.top_category_freqs,
+                        strict=False,
                     )
                 )
                 col_scores.append((max(0.0, 1.0 - tv), 3.0))

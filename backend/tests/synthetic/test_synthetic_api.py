@@ -4,19 +4,19 @@ Unit tests for the synthetic data REST API endpoints.
 Uses FastAPI TestClient with mocked database, job_store, and executor.
 No real Snowflake calls are made.
 """
+
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastapi.testclient import TestClient
 
-from app.core.jobs import Job, JobStatus, job_store
-
+from app.core.jobs import JobStatus, job_store
 
 # ---------------------------------------------------------------------------
 # App + TestClient setup
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture()
 def client(isolated_client):
@@ -39,10 +39,7 @@ def _generate_body(dataset_id: str = "ds-1", table_name: str = "USERS"):
         "credentials": _creds(),
         "database": "DB",
         "schema_name": "SCH",
-        "tables": [
-            {"dataset_id": dataset_id, "table_name": table_name,
-             "output_rows": 500}
-        ],
+        "tables": [{"dataset_id": dataset_id, "table_name": table_name, "output_rows": 500}],
         "preserve_relationships": True,
         "scale": 1.0,
     }
@@ -52,8 +49,8 @@ def _generate_body(dataset_id: str = "ds-1", table_name: str = "USERS"):
 # POST /api/synthetic/generate
 # ---------------------------------------------------------------------------
 
-class TestGenerateEndpoint:
 
+class TestGenerateEndpoint:
     def test_returns_422_when_dataset_not_found(self, client):
         """Unknown dataset_id should return HTTP 422."""
         body = _generate_body(dataset_id="nonexistent-id")
@@ -68,9 +65,11 @@ class TestGenerateEndpoint:
         fake_ds.name = "USERS"
         fake_ds.fields = []
 
-        with patch("app.api.synthetic.crud.get_dataset", return_value=fake_ds), \
-             patch("app.api.synthetic.crud.get_relationships", return_value=[]), \
-             patch("app.api.synthetic._executor") as mock_exec:
+        with (
+            patch("app.api.synthetic.crud.get_dataset", return_value=fake_ds),
+            patch("app.api.synthetic.crud.get_relationships", return_value=[]),
+            patch("app.api.synthetic._executor") as mock_exec,
+        ):
             mock_exec.submit = MagicMock()
             resp = client.post("/api/synthetic/generate", json=_generate_body())
 
@@ -86,9 +85,11 @@ class TestGenerateEndpoint:
         fake_ds.name = "USERS"
         fake_ds.fields = []
 
-        with patch("app.api.synthetic.crud.get_dataset", return_value=fake_ds), \
-             patch("app.api.synthetic.crud.get_relationships", return_value=[]), \
-             patch("app.api.synthetic._executor") as mock_exec:
+        with (
+            patch("app.api.synthetic.crud.get_dataset", return_value=fake_ds),
+            patch("app.api.synthetic.crud.get_relationships", return_value=[]),
+            patch("app.api.synthetic._executor") as mock_exec,
+        ):
             mock_exec.submit = MagicMock()
             client.post("/api/synthetic/generate", json=_generate_body())
             assert mock_exec.submit.call_count == 1
@@ -98,8 +99,8 @@ class TestGenerateEndpoint:
 # GET /api/synthetic/jobs/{job_id}
 # ---------------------------------------------------------------------------
 
-class TestJobStatusEndpoint:
 
+class TestJobStatusEndpoint:
     def test_returns_404_for_unknown_job(self, client):
         resp = client.get("/api/synthetic/jobs/nonexistent-id")
         assert resp.status_code == 404
@@ -170,8 +171,8 @@ class TestJobStatusEndpoint:
 # GET /api/synthetic/jobs/{job_id}/download
 # ---------------------------------------------------------------------------
 
-class TestDownloadEndpoint:
 
+class TestDownloadEndpoint:
     def test_returns_404_for_unknown_job(self, client):
         resp = client.get("/api/synthetic/jobs/bad-id/download")
         assert resp.status_code == 404
@@ -186,12 +187,17 @@ class TestDownloadEndpoint:
         repeat downloads (until TTL cleanup removes the directory)."""
         import numpy as np
         import pyarrow as pa
+
         from app.core.artifacts import ParquetArtifactWriter
 
         with ParquetArtifactWriter(tmp_path) as writer:
-            writer.write_batch("users", pa.RecordBatch.from_arrays(
-                [pa.array(np.arange(3, dtype=np.int64))], names=["id"],
-            ))
+            writer.write_batch(
+                "users",
+                pa.RecordBatch.from_arrays(
+                    [pa.array(np.arange(3, dtype=np.int64))],
+                    names=["id"],
+                ),
+            )
 
         job = job_store.create()
         job_store.update(job.id, status=JobStatus.DONE, artifact_dir=str(tmp_path))
@@ -217,7 +223,6 @@ class TestDownloadEndpoint:
 
 
 class TestEngineValidation:
-
     def test_unknown_engine_rejected_with_422(self, client):
         """Only the profile engine exists; any other engine value must fail
         request validation."""
@@ -229,12 +234,9 @@ class TestEngineValidation:
 
 
 class TestRequestValidation:
-
     def test_more_than_three_tables_rejected(self, client):
         body = _generate_body()
-        body["tables"] = [
-            {"dataset_id": f"ds-{i}", "table_name": f"t{i}"} for i in range(4)
-        ]
+        body["tables"] = [{"dataset_id": f"ds-{i}", "table_name": f"t{i}"} for i in range(4)]
         resp = client.post("/api/synthetic/generate", json=body)
         assert resp.status_code == 422
 

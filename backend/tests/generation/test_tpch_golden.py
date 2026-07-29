@@ -7,6 +7,7 @@ SQLite database with the _synthlayer_column_types metadata table (the same
 shape import_csv_to_sqlite.py produces), then runs the full profile-driven
 pipeline: ConnectorProfileProvider → ProfileSynthesizer.
 """
+
 from __future__ import annotations
 
 import sqlite3
@@ -30,26 +31,39 @@ _TABLES = {
     "customer": {
         "cols": ["c_custkey", "c_name", "c_acctbal", "c_mktsegment", "c_nationkey"],
         "types": {
-            "c_custkey": "INTEGER", "c_name": "VARCHAR", "c_acctbal": "FLOAT",
-            "c_mktsegment": "VARCHAR", "c_nationkey": "INTEGER",
+            "c_custkey": "INTEGER",
+            "c_name": "VARCHAR",
+            "c_acctbal": "FLOAT",
+            "c_mktsegment": "VARCHAR",
+            "c_nationkey": "INTEGER",
         },
     },
     "orders": {
-        "cols": ["o_orderkey", "o_custkey", "o_totalprice", "o_orderstatus",
-                 "o_orderdate"],
+        "cols": ["o_orderkey", "o_custkey", "o_totalprice", "o_orderstatus", "o_orderdate"],
         "types": {
-            "o_orderkey": "INTEGER", "o_custkey": "INTEGER",
-            "o_totalprice": "FLOAT", "o_orderstatus": "VARCHAR",
+            "o_orderkey": "INTEGER",
+            "o_custkey": "INTEGER",
+            "o_totalprice": "FLOAT",
+            "o_orderstatus": "VARCHAR",
             "o_orderdate": "DATE",
         },
     },
     "lineitem": {
-        "cols": ["l_orderkey", "l_linenumber", "l_quantity", "l_extendedprice",
-                 "l_returnflag", "l_shipdate"],
+        "cols": [
+            "l_orderkey",
+            "l_linenumber",
+            "l_quantity",
+            "l_extendedprice",
+            "l_returnflag",
+            "l_shipdate",
+        ],
         "types": {
-            "l_orderkey": "INTEGER", "l_linenumber": "INTEGER",
-            "l_quantity": "FLOAT", "l_extendedprice": "FLOAT",
-            "l_returnflag": "VARCHAR", "l_shipdate": "DATE",
+            "l_orderkey": "INTEGER",
+            "l_linenumber": "INTEGER",
+            "l_quantity": "FLOAT",
+            "l_extendedprice": "FLOAT",
+            "l_returnflag": "VARCHAR",
+            "l_shipdate": "DATE",
         },
     },
 }
@@ -61,20 +75,20 @@ def tpch_sqlite(tmp_path_factory) -> str:
     duck = duckdb.connect()
     try:
         duck.execute("CALL dbgen(sf=0.01)")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         pytest.skip(f"duckdb tpch extension unavailable: {exc}")
 
     db_path = str(tmp_path_factory.mktemp("tpch") / "tpch.db")
     lite = sqlite3.connect(db_path)
     lite.execute(
-        "CREATE TABLE _synthlayer_column_types "
-        "(table_name TEXT, column_name TEXT, data_type TEXT)",
+        "CREATE TABLE _synthlayer_column_types (table_name TEXT, column_name TEXT, data_type TEXT)",
     )
     for table, spec in _TABLES.items():
         col_list = ", ".join(spec["cols"])
-        rows = duck.execute(f"SELECT {col_list} FROM {table}").fetchall()  # noqa: S608
+        rows = duck.execute(f"SELECT {col_list} FROM {table}").fetchall()
+
         def _adapt(v):
-            if hasattr(v, "isoformat"):     # date/datetime → ISO text
+            if hasattr(v, "isoformat"):  # date/datetime → ISO text
                 return str(v)
             if type(v).__name__ == "Decimal":
                 return float(v)
@@ -85,10 +99,11 @@ def tpch_sqlite(tmp_path_factory) -> str:
             f'"{c}" {"INTEGER" if spec["types"][c] == "INTEGER" else "REAL" if spec["types"][c] == "FLOAT" else "TEXT"}'
             for c in spec["cols"]
         )
-        lite.execute(f'CREATE TABLE "{table}" ({ddl_cols})')  # noqa: S608
+        lite.execute(f'CREATE TABLE "{table}" ({ddl_cols})')
         placeholders = ", ".join("?" * len(spec["cols"]))
         lite.executemany(
-            f'INSERT INTO "{table}" VALUES ({placeholders})', rows,  # noqa: S608
+            f'INSERT INTO "{table}" VALUES ({placeholders})',
+            rows,
         )
         lite.executemany(
             "INSERT INTO _synthlayer_column_types VALUES (?, ?, ?)",
@@ -103,12 +118,15 @@ def tpch_sqlite(tmp_path_factory) -> str:
 @pytest.fixture(scope="module")
 def pipeline_output(tpch_sqlite):
     """Run profiling + generation once; share across assertions."""
+
     class Cfg:
         db_path = tpch_sqlite
 
     provider = ConnectorProfileProvider(SQLiteProfiler(Cfg()))
     profiles = provider.get_table_profiles(
-        "main", "main", list(_TABLES),
+        "main",
+        "main",
+        list(_TABLES),
     )
     rel_specs = [
         ("customer", "c_custkey", "orders", "o_custkey"),
@@ -117,44 +135,65 @@ def pipeline_output(tpch_sqlite):
     rel_profiles = provider.get_relationship_profiles("main", "main", rel_specs)
 
     datasets = [
-        FakeDataset("ds-c", "customer", [
-            FakeField("c_custkey", "INTEGER", is_primary_key=True),
-            FakeField("c_name", "VARCHAR"),
-            FakeField("c_acctbal", "FLOAT"),
-            FakeField("c_mktsegment", "VARCHAR"),
-            FakeField("c_nationkey", "INTEGER"),
-        ]),
-        FakeDataset("ds-o", "orders", [
-            FakeField("o_orderkey", "INTEGER", is_primary_key=True),
-            FakeField("o_custkey", "INTEGER"),
-            FakeField("o_totalprice", "FLOAT"),
-            FakeField("o_orderstatus", "VARCHAR"),
-            FakeField("o_orderdate", "DATE"),
-        ]),
-        FakeDataset("ds-l", "lineitem", [
-            FakeField("l_orderkey", "INTEGER"),
-            FakeField("l_linenumber", "INTEGER"),
-            FakeField("l_quantity", "FLOAT"),
-            FakeField("l_extendedprice", "FLOAT"),
-            FakeField("l_returnflag", "VARCHAR"),
-            FakeField("l_shipdate", "DATE"),
-        ]),
+        FakeDataset(
+            "ds-c",
+            "customer",
+            [
+                FakeField("c_custkey", "INTEGER", is_primary_key=True),
+                FakeField("c_name", "VARCHAR"),
+                FakeField("c_acctbal", "FLOAT"),
+                FakeField("c_mktsegment", "VARCHAR"),
+                FakeField("c_nationkey", "INTEGER"),
+            ],
+        ),
+        FakeDataset(
+            "ds-o",
+            "orders",
+            [
+                FakeField("o_orderkey", "INTEGER", is_primary_key=True),
+                FakeField("o_custkey", "INTEGER"),
+                FakeField("o_totalprice", "FLOAT"),
+                FakeField("o_orderstatus", "VARCHAR"),
+                FakeField("o_orderdate", "DATE"),
+            ],
+        ),
+        FakeDataset(
+            "ds-l",
+            "lineitem",
+            [
+                FakeField("l_orderkey", "INTEGER"),
+                FakeField("l_linenumber", "INTEGER"),
+                FakeField("l_quantity", "FLOAT"),
+                FakeField("l_extendedprice", "FLOAT"),
+                FakeField("l_returnflag", "VARCHAR"),
+                FakeField("l_shipdate", "DATE"),
+            ],
+        ),
     ]
     relationships = [
-        FakeRelationship("ds-c", "ds-o", column_pairs=[
-            {"source_column": "c_custkey", "target_column": "o_custkey",
-             "role": "join_key"},
-        ]),
-        FakeRelationship("ds-o", "ds-l", column_pairs=[
-            {"source_column": "o_orderkey", "target_column": "l_orderkey",
-             "role": "join_key"},
-        ]),
+        FakeRelationship(
+            "ds-c",
+            "ds-o",
+            column_pairs=[
+                {"source_column": "c_custkey", "target_column": "o_custkey", "role": "join_key"},
+            ],
+        ),
+        FakeRelationship(
+            "ds-o",
+            "ds-l",
+            column_pairs=[
+                {"source_column": "o_orderkey", "target_column": "l_orderkey", "role": "join_key"},
+            ],
+        ),
     ]
 
     def run(seed: int):
         synth = ProfileSynthesizer(
-            datasets=datasets, relationships=relationships,
-            profiles=profiles, rel_profiles=rel_profiles, seed=seed,
+            datasets=datasets,
+            relationships=relationships,
+            profiles=profiles,
+            rel_profiles=rel_profiles,
+            seed=seed,
         )
         synth.train([])
         return synth.generate()
@@ -163,7 +202,6 @@ def pipeline_output(tpch_sqlite):
 
 
 class TestTpchGolden:
-
     def test_row_counts_match_source(self, pipeline_output):
         profiles, _, result = pipeline_output
         by_name = {p.table_name: p for p in profiles}
@@ -187,7 +225,8 @@ class TestTpchGolden:
         orders_profile = next(p for p in profiles if p.table_name == "orders")
         prof_q = np.asarray(orders_profile.get_column("o_totalprice").quantiles)
         gen_q = np.quantile(
-            result.tables["orders"]["o_totalprice"].dropna(), PERCENTILE_GRID,
+            result.tables["orders"]["o_totalprice"].dropna(),
+            PERCENTILE_GRID,
         )
         value_range = prof_q[-1] - prof_q[0]
         assert np.abs(gen_q - prof_q).max() <= value_range * 0.05
@@ -199,7 +238,7 @@ class TestTpchGolden:
         gen_freqs = result.tables["orders"]["o_orderstatus"].value_counts(
             normalize=True,
         )
-        for cat, freq in zip(col.top_categories, col.top_category_freqs):
+        for cat, freq in zip(col.top_categories, col.top_category_freqs, strict=False):
             assert gen_freqs.get(cat, 0.0) == pytest.approx(freq, abs=0.02)
 
     def test_dates_within_profiled_range(self, pipeline_output):
@@ -246,7 +285,9 @@ class TestTpchConditioned:
         from app.connectors.sqlite.profiler import SQLiteProfiler
 
         profile = SQLiteProfiler(Cfg()).profile_table(
-            "main", "main", "orders",
+            "main",
+            "main",
+            "orders",
             column_types=_TABLES["orders"]["types"],
             discriminator_column="o_orderstatus",
         )
@@ -254,24 +295,37 @@ class TestTpchConditioned:
         totalprice = profile.get_column("o_totalprice")
         assert totalprice.group_stats  # per-status quantiles collected
 
-        datasets = [FakeDataset("ds-o", "orders", [
-            FakeField("o_orderkey", "INTEGER", is_primary_key=True),
-            FakeField("o_custkey", "INTEGER"),
-            FakeField("o_totalprice", "FLOAT"),
-            FakeField("o_orderstatus", "VARCHAR"),
-            FakeField("o_orderdate", "DATE"),
-        ])]
+        datasets = [
+            FakeDataset(
+                "ds-o",
+                "orders",
+                [
+                    FakeField("o_orderkey", "INTEGER", is_primary_key=True),
+                    FakeField("o_custkey", "INTEGER"),
+                    FakeField("o_totalprice", "FLOAT"),
+                    FakeField("o_orderstatus", "VARCHAR"),
+                    FakeField("o_orderdate", "DATE"),
+                ],
+            )
+        ]
         synth = ProfileSynthesizer(
-            datasets=datasets, relationships=[], profiles=[profile], seed=7,
+            datasets=datasets,
+            relationships=[],
+            profiles=[profile],
+            seed=7,
         )
         synth.train([])
         result = synth.generate()
         df = result.tables["orders"]
 
         # group frequencies track the real TPC-H status split
-        real_freqs = dict(zip(
-            profile.discriminator.groups, profile.discriminator.group_freqs,
-        ))
+        real_freqs = dict(
+            zip(
+                profile.discriminator.groups,
+                profile.discriminator.group_freqs,
+                strict=False,
+            )
+        )
         gen_freqs = df["o_orderstatus"].value_counts(normalize=True)
         for status, freq in real_freqs.items():
             assert gen_freqs.get(status, 0.0) == pytest.approx(freq, abs=0.02)

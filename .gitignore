@@ -272,6 +272,7 @@ temp/
 # Backend specific
 backend/synthlayer.db
 backend/spec.yaml.bak
+backend/.datasource_key
 
 # Frontend specific
 frontend/.next/

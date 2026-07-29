@@ -1,4 +1,5 @@
 """Credential schema validation for Postgres, MySQL, and MongoDB."""
+
 from __future__ import annotations
 
 import pytest
@@ -17,7 +18,6 @@ from app.schemas.synthetic import SynthesisRequest, TableSynthesisConfig
 
 
 class TestPostgresCredentials:
-
     def test_valid_defaults(self):
         creds = PostgresCredentials(
             host="localhost",
@@ -41,7 +41,6 @@ class TestPostgresCredentials:
 
 
 class TestMySQLCredentials:
-
     def test_valid_defaults(self):
         creds = MySQLCredentials(
             host="localhost",
@@ -55,7 +54,6 @@ class TestMySQLCredentials:
 
 
 class TestMongoDBCredentials:
-
     def test_valid_uri(self):
         creds = MongoDBCredentials(
             uri="mongodb+srv://user:pass@cluster.mongodb.net/",
@@ -69,7 +67,6 @@ class TestMongoDBCredentials:
 
 
 class TestDataSourceCreate:
-
     def test_postgres_config_validated_at_save(self):
         body = DataSourceCreate(
             name="pg-local",
@@ -114,7 +111,6 @@ class TestDataSourceCreate:
 
 
 class TestSynthesisRequestDiscriminator:
-
     def test_postgres_inline_credentials(self):
         req = SynthesisRequest(
             credentials=PostgresCredentials(
@@ -156,7 +152,6 @@ class TestSynthesisRequestDiscriminator:
 
 
 class TestImportRequests:
-
     def test_postgres_import_request(self):
         req = PostgresImportRequest(
             credentials=PostgresCredentials(

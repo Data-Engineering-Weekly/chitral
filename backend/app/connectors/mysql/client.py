@@ -3,6 +3,7 @@ MySQLConnector — read-only schema introspection via information_schema.
 
 Credentials exist only in memory during the lifetime of a single request.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -67,6 +68,8 @@ def map_mysql_type(data_type: str, column_type: str | None = None) -> str:
 
 @dataclass
 class MySQLConfig:
+    """My Sqlconfig."""
+
     host: str
     user: str
     password: str
@@ -143,6 +146,11 @@ class MySQLConnector(BaseConnector):
             ) from exc
 
     def test_connection(self) -> bool:
+        """Test test connection.
+
+        Returns:
+            bool.
+        """
         conn = self._get_connection()
         try:
             self._execute(conn, "SELECT 1")
@@ -151,6 +159,11 @@ class MySQLConnector(BaseConnector):
             conn.close()
 
     def list_databases(self) -> list[str]:
+        """List list databases.
+
+        Returns:
+            list[str].
+        """
         conn = self._get_connection()
         try:
             rows = self._execute(
@@ -169,10 +182,27 @@ class MySQLConnector(BaseConnector):
             conn.close()
 
     def list_schemas(self, database: str) -> list[str]:
+        """List list schemas.
+
+        Args:
+            database: str.
+
+        Returns:
+            list[str].
+        """
         # In MySQL a database is a schema namespace.
         return [resolve_mysql_schema("", database)]
 
     def list_tables(self, database: str, schema: str) -> list[TableInfo]:
+        """List list tables.
+
+        Args:
+            database: str.
+            schema: str.
+
+        Returns:
+            list[TableInfo].
+        """
         schema = resolve_mysql_schema(schema, database)
         conn = self._get_connection(database)
         try:
@@ -206,8 +236,21 @@ class MySQLConnector(BaseConnector):
             conn.close()
 
     def describe_table(
-        self, database: str, schema: str, table: str,
+        self,
+        database: str,
+        schema: str,
+        table: str,
     ) -> list[FieldInfo]:
+        """Handle describe table.
+
+        Args:
+            database: str.
+            schema: str.
+            table: str.
+
+        Returns:
+            list[FieldInfo].
+        """
         schema = resolve_mysql_schema(schema, database)
         conn = self._get_connection(database)
         try:
@@ -251,7 +294,10 @@ class MySQLConnector(BaseConnector):
             conn.close()
 
     def _primary_key_columns(
-        self, conn: Any, schema: str, table: str,
+        self,
+        conn: Any,
+        schema: str,
+        table: str,
     ) -> set[str]:
         rows = self._execute(
             conn,

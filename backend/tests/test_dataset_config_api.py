@@ -1,5 +1,6 @@
 """synthesis_config round-trips through the dataset API and survives the
 debounced POST /spec canvas save (the clobber-regression guard)."""
+
 from __future__ import annotations
 
 import pytest
@@ -18,24 +19,26 @@ CONFIG = {
 
 
 def _create_dataset(client) -> str:
-    resp = client.post("/api/datasets", json={
-        "name": "orders",
-        "type": "fact",
-        "fields": [
-            {"name": "order_id", "dataType": "INTEGER", "isPrimaryKey": True},
-            {"name": "status", "dataType": "VARCHAR"},
-            {"name": "created_at", "dataType": "TIMESTAMP"},
-            {"name": "shipped_at", "dataType": "TIMESTAMP"},
-            {"name": "region", "dataType": "VARCHAR"},
-            {"name": "code", "dataType": "VARCHAR"},
-        ],
-    })
+    resp = client.post(
+        "/api/datasets",
+        json={
+            "name": "orders",
+            "type": "fact",
+            "fields": [
+                {"name": "order_id", "dataType": "INTEGER", "isPrimaryKey": True},
+                {"name": "status", "dataType": "VARCHAR"},
+                {"name": "created_at", "dataType": "TIMESTAMP"},
+                {"name": "shipped_at", "dataType": "TIMESTAMP"},
+                {"name": "region", "dataType": "VARCHAR"},
+                {"name": "code", "dataType": "VARCHAR"},
+            ],
+        },
+    )
     assert resp.status_code in (200, 201), resp.text
     return resp.json()["id"]
 
 
 class TestSynthesisConfigRoundTrip:
-
     def test_patch_then_get(self, client):
         ds_id = _create_dataset(client)
         resp = client.patch(f"/api/datasets/{ds_id}", json={"synthesis_config": CONFIG})
@@ -55,16 +58,22 @@ class TestSynthesisConfigRoundTrip:
     def test_validation_rejects_bad_config(self, client):
         ds_id = _create_dataset(client)
         # same column twice in an ordering rule
-        resp = client.patch(f"/api/datasets/{ds_id}", json={
-            "synthesis_config": {
-                "ordering_rules": [{"lower": "created_at", "higher": "created_at"}],
+        resp = client.patch(
+            f"/api/datasets/{ds_id}",
+            json={
+                "synthesis_config": {
+                    "ordering_rules": [{"lower": "created_at", "higher": "created_at"}],
+                },
             },
-        })
+        )
         assert resp.status_code == 422
         # composite group with one column
-        resp = client.patch(f"/api/datasets/{ds_id}", json={
-            "synthesis_config": {"composite_unique_keys": [["region"]]},
-        })
+        resp = client.patch(
+            f"/api/datasets/{ds_id}",
+            json={
+                "synthesis_config": {"composite_unique_keys": [["region"]]},
+            },
+        )
         assert resp.status_code == 422
 
     def test_spec_save_does_not_clobber(self, client):

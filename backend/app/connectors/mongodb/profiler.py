@@ -15,6 +15,7 @@ ROW_NUMBER ranks), which compute quantiles over the full table. Min/max
 endpoints are still taken from full-collection ``$group`` aggregates when
 available.
 """
+
 from __future__ import annotations
 
 import logging
@@ -30,8 +31,8 @@ from app.connectors.mongodb.client import (
     resolve_mongodb_schema,
 )
 from app.connectors.snowflake.profiler import (
-    PERCENTILE_GRID,
     PATTERN_CLASSES,
+    PERCENTILE_GRID,
     ColumnProfile,
     ConditionedChildProfile,
     RelationshipProfile,
@@ -103,10 +104,7 @@ def _quantiles_from_sorted(values: list[float]) -> list[float] | None:
     if not values:
         return None
     n = len(values)
-    return [
-        values[max(0, min(n - 1, int(round(pct * (n - 1)))))]
-        for pct in PERCENTILE_GRID
-    ]
+    return [values[max(0, min(n - 1, round(pct * (n - 1))))] for pct in PERCENTILE_GRID]
 
 
 class MongoDBProfiler(BaseProfiler):
@@ -126,6 +124,18 @@ class MongoDBProfiler(BaseProfiler):
         column_types: dict[str, str] | None = None,
         discriminator_column: str | None = None,
     ) -> TableProfile:
+        """Profile profile table.
+
+        Args:
+            database: str.
+            schema: str.
+            table: str.
+            column_types: dict[str, str] | None.
+            discriminator_column: str | None.
+
+        Returns:
+            TableProfile.
+        """
         schema = resolve_mongodb_schema(schema)
         column_types = dict(column_types or {})
         client = self._get_client()
@@ -149,27 +159,40 @@ class MongoDBProfiler(BaseProfiler):
                 ) from exc
 
             col_info = self._resolve_columns(
-                database, schema, table, column_types,
+                database,
+                schema,
+                table,
+                column_types,
             )
 
             if total_rows == 0:
                 columns = [
                     ColumnProfile(
-                        column_name=name, data_type=lb_type, total_rows=0,
-                        null_count=0, null_rate=0.0, distinct_count=0,
+                        column_name=name,
+                        data_type=lb_type,
+                        total_rows=0,
+                        null_count=0,
+                        null_rate=0.0,
+                        distinct_count=0,
                         cardinality_ratio=0.0,
                     )
                     for name, lb_type in col_info
                 ]
                 return TableProfile(
-                    table_name=table, schema_name=schema, database=database,
-                    total_rows=0, columns=columns,
+                    table_name=table,
+                    schema_name=schema,
+                    database=database,
+                    total_rows=0,
+                    columns=columns,
                 )
 
             profiles: dict[str, ColumnProfile] = {}
             for col_name, lb_type in col_info:
                 profiles[col_name] = self._profile_column(
-                    coll, col_name, lb_type, total_rows,
+                    coll,
+                    col_name,
+                    lb_type,
+                    total_rows,
                 )
 
             columns = [profiles[name] for name, _ in col_info]
@@ -252,9 +275,13 @@ class MongoDBProfiler(BaseProfiler):
 
     def _count_present(self, coll: Any, col_name: str) -> int:
         try:
-            return int(coll.count_documents({
-                col_name: {"$exists": True, "$ne": None},
-            }))
+            return int(
+                coll.count_documents(
+                    {
+                        col_name: {"$exists": True, "$ne": None},
+                    }
+                )
+            )
         except Exception as exc:
             raise ConnectorError(
                 f"Failed to count non-null values for field '{col_name}'.",
@@ -272,17 +299,22 @@ class MongoDBProfiler(BaseProfiler):
         return sum(1 for v in values if v is not None)
 
     def _fill_numeric_stats(
-        self, coll: Any, col_name: str, profile: ColumnProfile,
+        self,
+        coll: Any,
+        col_name: str,
+        profile: ColumnProfile,
     ) -> None:
         pipeline = [
             {"$match": {col_name: {"$exists": True, "$ne": None, "$type": "number"}}},
-            {"$group": {
-                "_id": None,
-                "min": {"$min": f"${col_name}"},
-                "max": {"$max": f"${col_name}"},
-                "avg": {"$avg": f"${col_name}"},
-                "std": {"$stdDevPop": f"${col_name}"},
-            }},
+            {
+                "$group": {
+                    "_id": None,
+                    "min": {"$min": f"${col_name}"},
+                    "max": {"$max": f"${col_name}"},
+                    "avg": {"$avg": f"${col_name}"},
+                    "std": {"$stdDevPop": f"${col_name}"},
+                }
+            },
         ]
         try:
             rows = list(coll.aggregate(pipeline))
@@ -311,15 +343,20 @@ class MongoDBProfiler(BaseProfiler):
             profile.quantiles = qvals
 
     def _fill_datetime_stats(
-        self, coll: Any, col_name: str, profile: ColumnProfile,
+        self,
+        coll: Any,
+        col_name: str,
+        profile: ColumnProfile,
     ) -> None:
         pipeline = [
             {"$match": {col_name: {"$exists": True, "$ne": None}}},
-            {"$group": {
-                "_id": None,
-                "min": {"$min": f"${col_name}"},
-                "max": {"$max": f"${col_name}"},
-            }},
+            {
+                "$group": {
+                    "_id": None,
+                    "min": {"$min": f"${col_name}"},
+                    "max": {"$max": f"${col_name}"},
+                }
+            },
         ]
         try:
             rows = list(coll.aggregate(pipeline))
@@ -338,7 +375,10 @@ class MongoDBProfiler(BaseProfiler):
         profile.quantiles = self._sample_quantiles(coll, col_name, numeric=False)
 
     def _fill_boolean_stats(
-        self, coll: Any, col_name: str, profile: ColumnProfile,
+        self,
+        coll: Any,
+        col_name: str,
+        profile: ColumnProfile,
     ) -> None:
         non_null = profile.total_rows - profile.null_count
         if non_null <= 0:
@@ -351,23 +391,32 @@ class MongoDBProfiler(BaseProfiler):
         profile.true_rate = true_count / non_null
 
     def _fill_string_stats(
-        self, coll: Any, col_name: str, profile: ColumnProfile,
+        self,
+        coll: Any,
+        col_name: str,
+        profile: ColumnProfile,
     ) -> None:
         pipeline = [
             {"$match": {col_name: {"$exists": True, "$ne": None}}},
-            {"$project": {
-                "s": {"$toString": f"${col_name}"},
-            }},
-            {"$project": {
-                "len": {"$strLenCP": "$s"},
-                "s": 1,
-            }},
-            {"$group": {
-                "_id": None,
-                "min_len": {"$min": "$len"},
-                "max_len": {"$max": "$len"},
-                "avg_len": {"$avg": "$len"},
-            }},
+            {
+                "$project": {
+                    "s": {"$toString": f"${col_name}"},
+                }
+            },
+            {
+                "$project": {
+                    "len": {"$strLenCP": "$s"},
+                    "s": 1,
+                }
+            },
+            {
+                "$group": {
+                    "_id": None,
+                    "min_len": {"$min": "$len"},
+                    "max_len": {"$max": "$len"},
+                    "avg_len": {"$avg": "$len"},
+                }
+            },
         ]
         try:
             rows = list(coll.aggregate(pipeline))
@@ -385,7 +434,10 @@ class MongoDBProfiler(BaseProfiler):
             profile.pattern_class = self._classify_string_pattern(coll, col_name, profile)
 
     def _fill_categorical(
-        self, coll: Any, col_name: str, profile: ColumnProfile,
+        self,
+        coll: Any,
+        col_name: str,
+        profile: ColumnProfile,
     ) -> None:
         pipeline = [
             {"$match": {col_name: {"$exists": True, "$ne": None}}},
@@ -403,12 +455,15 @@ class MongoDBProfiler(BaseProfiler):
         total_non_null = profile.total_rows - profile.null_count
         profile.top_categories = [str(r["_id"]) for r in rows]
         profile.top_category_freqs = [
-            int(r["freq"]) / total_non_null if total_non_null > 0 else 0.0
-            for r in rows
+            int(r["freq"]) / total_non_null if total_non_null > 0 else 0.0 for r in rows
         ]
 
     def _sample_quantiles(
-        self, coll: Any, col_name: str, *, numeric: bool,
+        self,
+        coll: Any,
+        col_name: str,
+        *,
+        numeric: bool,
     ) -> list[float] | None:
         # Random sample of non-null values (not first-N / insertion order).
         pipeline: list[dict[str, Any]] = [
@@ -435,7 +490,10 @@ class MongoDBProfiler(BaseProfiler):
         return _quantiles_from_sorted(values)
 
     def _classify_string_pattern(
-        self, coll: Any, col_name: str, profile: ColumnProfile,
+        self,
+        coll: Any,
+        col_name: str,
+        profile: ColumnProfile,
     ) -> str | None:
         pipeline = [
             {"$match": {col_name: {"$exists": True, "$ne": None}}},
@@ -462,9 +520,8 @@ class MongoDBProfiler(BaseProfiler):
     @staticmethod
     def _needs_pattern_classification(p: ColumnProfile) -> bool:
         non_null = p.total_rows - p.null_count
-        return (
-            p.distinct_count > _CATEGORICAL_MAX_DISTINCT
-            or (non_null > 0 and p.distinct_count >= non_null)
+        return p.distinct_count > _CATEGORICAL_MAX_DISTINCT or (
+            non_null > 0 and p.distinct_count >= non_null
         )
 
     def profile_relationships(

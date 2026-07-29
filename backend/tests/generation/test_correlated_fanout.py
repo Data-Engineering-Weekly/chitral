@@ -1,9 +1,9 @@
 """F3: correlated fan-out via shared per-parent hotness."""
+
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from app.connectors.snowflake.profiler import RelationshipProfile, TableProfile
 from app.generation.engine import ProfileSynthesizer
@@ -15,25 +15,32 @@ from .conftest import FakeDataset, FakeField, FakeRelationship, linear_quantiles
 
 def spearman(a: np.ndarray, b: np.ndarray) -> float:
     """Spearman rank correlation without scipy."""
+
     def ranks(x):
         order = np.argsort(x)
         r = np.empty(len(x), dtype=np.float64)
         r[order] = np.arange(len(x))
         return r
+
     ra, rb = ranks(np.asarray(a, dtype=np.float64)), ranks(np.asarray(b, dtype=np.float64))
     ra -= ra.mean()
     rb -= rb.mean()
-    denom = np.sqrt((ra ** 2).sum() * (rb ** 2).sum())
+    denom = np.sqrt((ra**2).sum() * (rb**2).sum())
     return float((ra * rb).sum() / denom) if denom else 0.0
 
 
-def _rel_profile(child: str, child_col: str, quantiles: list[float],
-                 ratio: float = 1.0) -> RelationshipProfile:
+def _rel_profile(
+    child: str, child_col: str, quantiles: list[float], ratio: float = 1.0
+) -> RelationshipProfile:
     return RelationshipProfile(
-        parent_table="users", parent_column="user_id",
-        child_table=child, child_column=child_col,
-        child_total_rows=100_000, child_null_fk_rate=0.0,
-        fanout_min=quantiles[0], fanout_max=quantiles[-1],
+        parent_table="users",
+        parent_column="user_id",
+        child_table=child,
+        child_column=child_col,
+        child_total_rows=100_000,
+        child_null_fk_rate=0.0,
+        fanout_min=quantiles[0],
+        fanout_max=quantiles[-1],
         fanout_avg=float(np.mean(quantiles)),
         fanout_quantiles=quantiles,
         parents_with_children_ratio=ratio,
@@ -41,7 +48,6 @@ def _rel_profile(child: str, child_col: str, quantiles: list[float],
 
 
 class TestForeignKeyGeneratorHotness:
-
     def test_shared_uniforms_give_identical_weight_ranks(self):
         """Two different (strictly increasing) fan-out sketches + the same
         hotness vector → identical per-parent weight ordering."""
@@ -50,12 +56,14 @@ class TestForeignKeyGeneratorHotness:
         cubic = [float((i / 20) ** 3 * 400 + i * 0.01 + 1) for i in range(21)]
 
         gen_a = ForeignKeyGenerator(
-            parents, _rel_profile("orders", "user_id", linear_quantiles(1, 50)),
+            parents,
+            _rel_profile("orders", "user_id", linear_quantiles(1, 50)),
             derive_rng(1, "fanout", "USERS", "ORDERS", "USER_ID"),
             hotness_uniforms=uniforms,
         )
         gen_b = ForeignKeyGenerator(
-            parents, _rel_profile("reviews", "user_id", cubic),
+            parents,
+            _rel_profile("reviews", "user_id", cubic),
             derive_rng(1, "fanout", "USERS", "REVIEWS", "USER_ID"),
             hotness_uniforms=uniforms,
         )
@@ -74,7 +82,8 @@ class TestForeignKeyGeneratorHotness:
         weights = []
         for child in ("orders", "reviews"):
             gen = ForeignKeyGenerator(
-                parents, _rel_profile(child, "user_id", spike),
+                parents,
+                _rel_profile(child, "user_id", spike),
                 derive_rng(2, "fanout", "USERS", child.upper(), "USER_ID"),
                 hotness_uniforms=uniforms,
             )
@@ -93,10 +102,14 @@ class TestForeignKeyGeneratorHotness:
 
         def _counts_profile(child: str, counts: list[float]) -> RelationshipProfile:
             return RelationshipProfile(
-                parent_table="users", parent_column="user_id",
-                child_table=child, child_column="user_id",
-                child_total_rows=10_000, child_null_fk_rate=0.0,
-                fanout_min=counts[0], fanout_max=counts[-1],
+                parent_table="users",
+                parent_column="user_id",
+                child_table=child,
+                child_column="user_id",
+                child_total_rows=10_000,
+                child_null_fk_rate=0.0,
+                fanout_min=counts[0],
+                fanout_max=counts[-1],
                 fanout_avg=float(np.mean(counts)),
                 fanout_quantiles=[1.0] * 20 + [counts[-1]],
                 fanout_counts=counts,
@@ -105,7 +118,8 @@ class TestForeignKeyGeneratorHotness:
         weights = []
         for child, counts in (("orders", counts_a), ("reviews", counts_b)):
             gen = ForeignKeyGenerator(
-                parents, _counts_profile(child, counts),
+                parents,
+                _counts_profile(child, counts),
                 derive_rng(3, "fanout", "USERS", child.upper(), "USER_ID"),
                 hotness_uniforms=uniforms,
             )
@@ -122,10 +136,14 @@ class TestForeignKeyGeneratorHotness:
         rp = _rel_profile("orders", "user_id", linear_quantiles(1, 40))
 
         legacy = ForeignKeyGenerator(
-            parents, rp, derive_rng(9, "fanout", "USERS", "ORDERS", "USER_ID"),
+            parents,
+            rp,
+            derive_rng(9, "fanout", "USERS", "ORDERS", "USER_ID"),
         )
         again = ForeignKeyGenerator(
-            parents, rp, derive_rng(9, "fanout", "USERS", "ORDERS", "USER_ID"),
+            parents,
+            rp,
+            derive_rng(9, "fanout", "USERS", "ORDERS", "USER_ID"),
             hotness_uniforms=None,
         )
         values_1 = legacy.generate(10_000, rng=derive_rng(9, "fk", 0))
@@ -137,37 +155,78 @@ def _two_children(correlated: bool, n_users=1_000, n_orders=30_000, n_reviews=30
     # strictly increasing, heavily skewed — every parent's hotness rank is
     # meaningful (flat sketches create ties that wash out rank correlation)
     heavy_tail = [float((i / 20) ** 4 * 200 + i * 0.5 + 1) for i in range(21)]
-    user_cols = [make_column(
-        "user_id", "INTEGER", n_users, distinct_count=n_users,
-        min_value=1.0, max_value=float(n_users),
-        quantiles=linear_quantiles(1, n_users), is_integer=True,
-    )]
+    user_cols = [
+        make_column(
+            "user_id",
+            "INTEGER",
+            n_users,
+            distinct_count=n_users,
+            min_value=1.0,
+            max_value=float(n_users),
+            quantiles=linear_quantiles(1, n_users),
+            is_integer=True,
+        )
+    ]
+
     def child_cols(pk: str, n: int):
         return [
-            make_column(pk, "INTEGER", n, distinct_count=n,
-                        min_value=1.0, max_value=float(n),
-                        quantiles=linear_quantiles(1, n), is_integer=True),
-            make_column("user_id", "INTEGER", n, distinct_count=900,
-                        min_value=1.0, max_value=float(n_users), is_integer=True),
+            make_column(
+                pk,
+                "INTEGER",
+                n,
+                distinct_count=n,
+                min_value=1.0,
+                max_value=float(n),
+                quantiles=linear_quantiles(1, n),
+                is_integer=True,
+            ),
+            make_column(
+                "user_id",
+                "INTEGER",
+                n,
+                distinct_count=900,
+                min_value=1.0,
+                max_value=float(n_users),
+                is_integer=True,
+            ),
         ]
+
     datasets = [
         FakeDataset("ds-u", "users", [FakeField("user_id", "INTEGER", is_primary_key=True)]),
-        FakeDataset("ds-o", "orders", [
-            FakeField("order_id", "INTEGER", is_primary_key=True),
-            FakeField("user_id", "INTEGER"),
-        ]),
-        FakeDataset("ds-r", "reviews", [
-            FakeField("review_id", "INTEGER", is_primary_key=True),
-            FakeField("user_id", "INTEGER"),
-        ]),
+        FakeDataset(
+            "ds-o",
+            "orders",
+            [
+                FakeField("order_id", "INTEGER", is_primary_key=True),
+                FakeField("user_id", "INTEGER"),
+            ],
+        ),
+        FakeDataset(
+            "ds-r",
+            "reviews",
+            [
+                FakeField("review_id", "INTEGER", is_primary_key=True),
+                FakeField("user_id", "INTEGER"),
+            ],
+        ),
     ]
     relationships = [
-        FakeRelationship("ds-u", "ds-o", column_pairs=[
-            {"source_column": "user_id", "target_column": "user_id", "role": "join_key"},
-        ], correlated_fanout=correlated),
-        FakeRelationship("ds-u", "ds-r", column_pairs=[
-            {"source_column": "user_id", "target_column": "user_id", "role": "join_key"},
-        ], correlated_fanout=correlated),
+        FakeRelationship(
+            "ds-u",
+            "ds-o",
+            column_pairs=[
+                {"source_column": "user_id", "target_column": "user_id", "role": "join_key"},
+            ],
+            correlated_fanout=correlated,
+        ),
+        FakeRelationship(
+            "ds-u",
+            "ds-r",
+            column_pairs=[
+                {"source_column": "user_id", "target_column": "user_id", "role": "join_key"},
+            ],
+            correlated_fanout=correlated,
+        ),
     ]
     profiles = [
         TableProfile("users", "S", "D", n_users, user_cols),
@@ -179,8 +238,11 @@ def _two_children(correlated: bool, n_users=1_000, n_orders=30_000, n_reviews=30
         _rel_profile("reviews", "user_id", heavy_tail, ratio=0.9),
     ]
     synth = ProfileSynthesizer(
-        datasets=datasets, relationships=relationships,
-        profiles=profiles, rel_profiles=rel_profiles, seed=21,
+        datasets=datasets,
+        relationships=relationships,
+        profiles=profiles,
+        rel_profiles=rel_profiles,
+        seed=21,
     )
     synth.train([])
     return synth.generate()
@@ -192,7 +254,6 @@ def _per_parent_counts(result, table: str, n_users: int) -> np.ndarray:
 
 
 class TestEngineCorrelation:
-
     def test_flagged_children_share_hot_parents(self):
         result = _two_children(correlated=True)
         orders = _per_parent_counts(result, "orders", 1_000)

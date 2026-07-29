@@ -61,6 +61,7 @@ export function SynthesisPanel({
 
     // Data source (saved connection — credentials live server-side)
     const dataSources = useDataSources(isOpen);
+    const sourceConnections = dataSources.sources.filter(s => s.role !== 'sink');
     const [selectedSourceId, setSelectedSourceId] = useState('');
     // Optional sink: write generated tables into this saved connection
     const [selectedSinkId, setSelectedSinkId] = useState('');
@@ -279,7 +280,6 @@ export function SynthesisPanel({
 
     if (!isOpen) return null;
 
-    const sourceConnections = dataSources.sources.filter(s => s.role !== 'sink');
     const sinkConnections = dataSources.sources.filter(s => s.role === 'sink');
     // Only count / gate on datasets that still exist on the canvas.
     const selectedDatasets = datasets.filter(d => selectedDatasetIds.has(d.id));
@@ -338,19 +338,46 @@ export function SynthesisPanel({
                                         )}
                                     </div>
                                 ) : (
-                                    <select
-                                        data-testid="datasource-select"
-                                        value={selectedSourceId}
-                                        onChange={e => setSelectedSourceId(e.target.value)}
-                                        className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white focus:outline-none focus:border-purple-500 transition-colors"
-                                    >
-                                        <option value="">Select a data source…</option>
-                                        {sourceConnections.map(s => (
-                                            <option key={s.id} value={s.id}>
-                                                {s.name} ({s.connector_type})
-                                            </option>
-                                        ))}
-                                    </select>
+                                    <div className="space-y-2">
+                                        <select
+                                            data-testid="datasource-select"
+                                            value={selectedSourceId}
+                                            onChange={e => setSelectedSourceId(e.target.value)}
+                                            className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white focus:outline-none focus:border-purple-500 transition-colors"
+                                        >
+                                            <option value="">Select a data source…</option>
+                                            {sourceConnections.map(s => (
+                                                <option key={s.id} value={s.id}>
+                                                    {s.name} ({s.connector_type})
+                                                </option>
+                                            ))}
+                                        </select>
+                                        <div
+                                            className="rounded-lg border border-zinc-800 divide-y divide-zinc-800"
+                                            data-testid="datasource-source-list"
+                                        >
+                                            {sourceConnections.map(s => (
+                                                <button
+                                                    key={s.id}
+                                                    type="button"
+                                                    data-testid={`datasource-source-${s.name}`}
+                                                    onClick={() => setSelectedSourceId(s.id)}
+                                                    className={`w-full flex items-center gap-2 px-3 py-2 text-left transition-colors ${
+                                                        selectedSourceId === s.id
+                                                            ? 'bg-purple-500/10'
+                                                            : 'hover:bg-zinc-900/80'
+                                                    }`}
+                                                >
+                                                    <span className="text-sm text-white truncate flex-1">
+                                                        {s.name}
+                                                    </span>
+                                                    <span className="text-[11px] text-zinc-500 shrink-0">
+                                                        {s.connector_type}
+                                                    </span>
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
                                 )}
                             </div>
 

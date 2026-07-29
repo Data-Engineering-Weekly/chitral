@@ -8,10 +8,13 @@ SynthLayer is a **local semantic-layer + synthetic-data** workbench: connect a d
 > The API trusts whoever can reach it. Do **not** expose the backend to the public
 > internet without putting it behind your own auth/gateway.
 >
-> Saved data-source credentials (passwords, connection URIs) are stored **in
-> plaintext** in the local app database (`backend/synthlayer.db`). They are never
-> returned by list/read APIs, but anyone with filesystem access to that DB file
-> can read them. Treat the machine as a trusted workstation.
+> Saved data-source credentials are **encrypted at rest** (Fernet) in
+> `backend/synthlayer.db`. List/read APIs never return passwords or raw config—
+> only a non-secret `config_summary`. Protect `DATASOURCE_ENCRYPTION_KEY` (or
+> `backend/.datasource_key`); anyone with both the DB file and the key can
+> decrypt. Treat the machine as a trusted workstation.
+>
+> If you don't set DATASOURCE_ENCRYPTION_KEY, a key is auto-generated at backend/.datasource_key. Saved datasource credentials are not portable across machines or fresh clones unless you pin that env var (or copy the key file along with the database).
 
 ---
 

@@ -1,4 +1,5 @@
 """Tests for MongoDBRelationshipInferrer (always empty — no FKs)."""
+
 from __future__ import annotations
 
 import os
@@ -10,7 +11,6 @@ from app.connectors.mongodb.inferrer import MongoDBRelationshipInferrer
 
 
 class TestMongoDBInferrerUnit:
-
     def test_fetch_query_logs_returns_empty(self):
         inferrer = MongoDBRelationshipInferrer(
             MongoDBConfig(uri="mongodb://localhost"),
@@ -21,9 +21,14 @@ class TestMongoDBInferrerUnit:
         inferrer = MongoDBRelationshipInferrer(
             MongoDBConfig(uri="mongodb://localhost"),
         )
-        assert inferrer.infer_relationships(
-            "db", DEFAULT_SCHEMA, ["users", "orders"],
-        ) == []
+        assert (
+            inferrer.infer_relationships(
+                "db",
+                DEFAULT_SCHEMA,
+                ["users", "orders"],
+            )
+            == []
+        )
 
     def test_infer_empty_table_list(self):
         inferrer = MongoDBRelationshipInferrer(
@@ -42,7 +47,6 @@ def mongodb_config() -> MongoDBConfig:
 
 @pytest.mark.integration
 class TestMongoDBInferrerIntegration:
-
     def test_live_infer_still_empty(self, mongodb_config: MongoDBConfig):
         client = mongodb_config.connect()
         try:
@@ -56,7 +60,9 @@ class TestMongoDBInferrerIntegration:
 
         inferrer = MongoDBRelationshipInferrer(mongodb_config)
         rels = inferrer.infer_relationships(
-            "synthlayer_test", DEFAULT_SCHEMA, ["users", "orders"],
+            "synthlayer_test",
+            DEFAULT_SCHEMA,
+            ["users", "orders"],
         )
         assert rels == []
 

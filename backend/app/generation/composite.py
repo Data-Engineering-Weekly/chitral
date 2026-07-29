@@ -13,6 +13,7 @@ categorical top-N frequency weighting is flattened. FK members draw their
 pool from the generated parent keys (referential integrity holds), replacing
 the profiled fan-out shape with ~uniform.
 """
+
 from __future__ import annotations
 
 import logging
@@ -40,7 +41,7 @@ _GRID = np.asarray(PERCENTILE_GRID)
 POOL_CAP = 100_000
 # Above this modulus, vectorized int64 affine arithmetic could overflow
 # (a < P, g < P → a*g < P^2 must fit in int64); fall back to Python ints.
-_VECTOR_SAFE_MODULUS = 2 ** 31
+_VECTOR_SAFE_MODULUS = 2**31
 
 
 class CompositeUniqueGenerator:
@@ -56,7 +57,7 @@ class CompositeUniqueGenerator:
         table: str,
         group_idx: int,
         columns: list[str],
-        profiles: "dict[str, ColumnProfile]",
+        profiles: dict[str, ColumnProfile],
         total_rows: int,
         seed: int,
         fk_parent_arrays: dict[str, np.ndarray] | None = None,
@@ -84,7 +85,9 @@ class CompositeUniqueGenerator:
                 capacities[col] = 2
             else:
                 pools[col] = _value_pool(
-                    profile, _initial_size(profile), pool_rng,
+                    profile,
+                    _initial_size(profile),
+                    pool_rng,
                 )
                 capacities[col] = POOL_CAP
 
@@ -92,8 +95,10 @@ class CompositeUniqueGenerator:
         sizes = {col: len(pools[col]) for col in columns}
         while _product(sizes.values()) < total_rows:
             growable = [
-                c for c in columns
-                if sizes[c] < capacities[c] and c not in self._fk_members
+                c
+                for c in columns
+                if sizes[c] < capacities[c]
+                and c not in self._fk_members
                 and not is_boolean(profiles[c].data_type)
             ]
             if not growable:
@@ -149,30 +154,38 @@ class CompositeUniqueGenerator:
             logger.warning(
                 "Composite key (%s) on %s uses a modulus >= 2^31; "
                 "per-row Python-int arithmetic (slower) engaged.",
-                ", ".join(columns), table,
+                ", ".join(columns),
+                table,
             )
 
     def generate(self, n: int, *, batch_start: int = 0) -> dict[str, np.ndarray]:
+        """Generate ``generate``.
+
+        Args:
+            n: int.
+
+        Returns:
+            dict[str, np.ndarray].
+        """
         g = np.arange(batch_start, batch_start + n, dtype=np.int64)
         if self._modulus < _VECTOR_SAFE_MODULUS:
             permuted = (self._multiplier * g + self._offset) % self._modulus
             digit_arrays = [
                 ((permuted // stride) % size).astype(np.int64)
-                for stride, size in zip(self._strides, self._sizes)
+                for stride, size in zip(self._strides, self._sizes, strict=False)
             ]
         else:
             # Python-int slow path: exact for arbitrarily large moduli
             a, b, p = self._multiplier, self._offset, self._modulus
             permuted_list = [(a * int(gi) + b) % p for gi in g]
             digit_arrays = [
-                np.array([(pi // stride) % size for pi in permuted_list],
-                         dtype=np.int64)
-                for stride, size in zip(self._strides, self._sizes)
+                np.array([(pi // stride) % size for pi in permuted_list], dtype=np.int64)
+                for stride, size in zip(self._strides, self._sizes, strict=False)
             ]
 
         out: dict[str, np.ndarray] = {}
         self.last_parent_indices = {}
-        for col, digits in zip(self.columns, digit_arrays):
+        for col, digits in zip(self.columns, digit_arrays, strict=False):
             out[col] = self._pools[col][digits]
             if col in self._parent_idx_pools:
                 self.last_parent_indices[col] = self._parent_idx_pools[col][digits]
@@ -183,6 +196,7 @@ class CompositeUniqueGenerator:
 # Pool construction
 # ---------------------------------------------------------------------------
 
+
 def _product(values) -> int:
     out = 1
     for v in values:
@@ -190,12 +204,13 @@ def _product(values) -> int:
     return out
 
 
-def _initial_size(profile: "ColumnProfile") -> int:
+def _initial_size(profile: ColumnProfile) -> int:
     return max(2, min(profile.distinct_count or 2, POOL_CAP))
 
 
 def _fk_pool(
-    parent_keys: np.ndarray, pool_rng: np.random.Generator,
+    parent_keys: np.ndarray,
+    pool_rng: np.random.Generator,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Deduped parent keys + the parent row index of each pool entry."""
     values, first_idx = np.unique(parent_keys, return_index=True)
@@ -203,7 +218,9 @@ def _fk_pool(
 
 
 def _value_pool(
-    profile: "ColumnProfile", size: int, pool_rng: np.random.Generator,
+    profile: ColumnProfile,
+    size: int,
+    pool_rng: np.random.Generator,
 ) -> np.ndarray:
     """size distinct values shaped like the profiled column."""
     size = max(2, min(size, POOL_CAP))
@@ -218,6 +235,7 @@ def _value_pool(
 
     if is_datetime(profile.data_type) and profile.quantiles:
         from app.connectors.types import base_type
+
         q = np.asarray(profile.quantiles, dtype=np.float64)
         # Dedupe at OUTPUT precision: DATE columns render whole days, so
         # distinct epoch-seconds can collapse to identical date strings —
@@ -237,8 +255,10 @@ def _value_pool(
     values: list = list(dict.fromkeys(profile.top_categories))[:size]
     if len(values) < size:
         pattern = StringPatternGenerator(
-            profile.pattern_class, profile.min_length,
-            profile.max_length, profile.avg_length,
+            profile.pattern_class,
+            profile.min_length,
+            profile.max_length,
+            profile.avg_length,
         )
         needed = size - len(values)
         prefixes = pattern.generate(needed, rng=pool_rng)

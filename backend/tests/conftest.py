@@ -9,6 +9,7 @@ then write into the developer's real synthlayer.db, polluting the canvas
 with duplicate test datasets. This fixture rebinds the module engine and
 SessionLocal explicitly, and restores them afterwards.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -18,7 +19,19 @@ from sqlalchemy import create_engine
 
 @pytest.fixture()
 def isolated_client(tmp_path, monkeypatch):
+    from cryptography.fernet import Fernet
+
     from app.core import database
+    from app.core.config import settings
+
+    # Stable per-test Fernet key so encrypted datasources round-trip without
+    # writing backend/.datasource_key during the suite.
+    monkeypatch.setattr(
+        settings,
+        "datasource_encryption_key",
+        Fernet.generate_key().decode(),
+    )
+    monkeypatch.setattr(settings, "datasource_key_file", str(tmp_path / "test.key"))
 
     test_engine = create_engine(
         f"sqlite:///{tmp_path}/test.db",
@@ -30,6 +43,7 @@ def isolated_client(tmp_path, monkeypatch):
 
     try:
         from app.main import app
+
         database.init_db()
         with TestClient(app) as client:
             yield client

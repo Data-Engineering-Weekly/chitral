@@ -4,6 +4,7 @@ SnowflakeConnector — read-only schema introspection via INFORMATION_SCHEMA.
 Credentials are never persisted: they exist only in memory during the
 lifetime of a single request.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -14,7 +15,9 @@ from app.connectors.base import BaseConnector, ConnectorError, FieldInfo, TableI
 
 @dataclass
 class SnowflakeConfig:
-    account: str        # e.g. "myorg-myaccount"
+    """Snowflake Config."""
+
+    account: str  # e.g. "myorg-myaccount"
     user: str
     password: str
     warehouse: str
@@ -31,10 +34,9 @@ class SnowflakeConfig:
             import snowflake.connector  # optional dependency
         except ImportError as e:
             raise ConnectorError(
-                "Snowflake connector is not installed. "
-                "Run: uv sync --extra connectors",
+                "Snowflake connector is not installed. Run: uv sync --extra connectors",
                 str(e),
-            )
+            ) from e
 
         params: dict[str, Any] = {
             "account": self.account,
@@ -117,7 +119,7 @@ class SnowflakeConnector(BaseConnector):
         try:
             rows = self._execute(
                 conn,
-                f"SELECT SCHEMA_NAME FROM {database}.INFORMATION_SCHEMA.SCHEMATA "  # noqa: S608
+                f"SELECT SCHEMA_NAME FROM {database}.INFORMATION_SCHEMA.SCHEMATA "
                 "WHERE SCHEMA_NAME NOT IN ('INFORMATION_SCHEMA') "
                 "ORDER BY SCHEMA_NAME",
             )

@@ -4,6 +4,7 @@ MongoDBRelationshipInferrer — stub (MongoDB has no foreign keys).
 Mirrors the SQLite import pattern: always returns an empty relationship list.
 Kept for API parity with Postgres/MySQL infer-relationships routes.
 """
+
 from __future__ import annotations
 
 from app.connectors.base import BaseRelationshipInferrer, InferredRelationship
