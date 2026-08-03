@@ -1,4 +1,5 @@
 """Integration tests for Postgres connector API routes."""
+
 from __future__ import annotations
 
 import os
@@ -34,7 +35,7 @@ def postgres_creds() -> dict:
 @pytest.fixture()
 def postgres_api_db(postgres_creds: dict):
     """Seed users/orders for API import + infer tests."""
-    from app.connectors.postgres.client import PostgresConfig, PostgresConnector
+    from app.connectors.postgres.client import PostgresConfig
 
     config = PostgresConfig(
         host=postgres_creds["host"],
@@ -79,7 +80,6 @@ def postgres_api_db(postgres_creds: dict):
 
 @pytest.mark.integration
 class TestPostgresConnectorApi:
-
     def test_test_connection(self, client, postgres_creds):
         resp = client.post("/api/connectors/postgres/test", json=postgres_creds)
         assert resp.status_code == 200
@@ -120,10 +120,12 @@ class TestPostgresConnectorApi:
         assert rels[0]["confidence"] == 1.0
 
     def test_import_creates_datasets_and_relationship(
-        self, client, postgres_api_db,
+        self,
+        client,
+        postgres_api_db,
     ):
         creds = postgres_api_db
-        suffix = uuid.uuid4().hex[:8]
+        uuid.uuid4().hex[:8]
         # Avoid idempotency skips from prior runs
         resp = client.post(
             "/api/connectors/postgres/import",
@@ -143,26 +145,28 @@ class TestPostgresConnectorApi:
 
         rels = client.get("/api/relationships").json()
         pg_rels = [
-            r for r in rels
-            if r.get("connector_source") == "postgres"
-            and r.get("source_column") == "user_id"
+            r
+            for r in rels
+            if r.get("connector_source") == "postgres" and r.get("source_column") == "user_id"
         ]
         assert len(pg_rels) >= 1
 
 
 @pytest.mark.integration
 class TestPostgresDataSourceApi:
-
     def test_datasource_round_trip(self, client, postgres_api_db):
         creds = postgres_api_db
         name = f"pg-test-{uuid.uuid4().hex[:8]}"
-        create = client.post("/api/datasources", json={
-            "name": name,
-            "connector_type": "postgres",
-            "config": creds,
-            "database": creds["database"],
-            "schema_name": "public",
-        })
+        create = client.post(
+            "/api/datasources",
+            json={
+                "name": name,
+                "connector_type": "postgres",
+                "config": creds,
+                "database": creds["database"],
+                "schema_name": "public",
+            },
+        )
         assert create.status_code == 201, create.text
         source_id = create.json()["id"]
         assert "host" in create.json()["config_summary"]
@@ -188,9 +192,10 @@ class TestPostgresDataSourceApi:
 
 @pytest.mark.integration
 class TestPostgresSynthesisDispatch:
-
     def test_synthesis_job_accepts_postgres_credentials(
-        self, client, postgres_api_db,
+        self,
+        client,
+        postgres_api_db,
     ):
         creds = postgres_api_db
         # Import datasets onto canvas first
@@ -207,18 +212,22 @@ class TestPostgresSynthesisDispatch:
         assert imp.status_code == 200
         ds_id = imp.json()["dataset_ids"][0]
 
-        gen = client.post("/api/synthetic/generate", json={
-            "credentials": creds,
-            "database": creds["database"],
-            "schema_name": "public",
-            "tables": [{"dataset_id": ds_id, "table_name": "users"}],
-            "scale": 0.5,
-            "seed": 42,
-        })
+        gen = client.post(
+            "/api/synthetic/generate",
+            json={
+                "credentials": creds,
+                "database": creds["database"],
+                "schema_name": "public",
+                "tables": [{"dataset_id": ds_id, "table_name": "users"}],
+                "scale": 0.5,
+                "seed": 42,
+            },
+        )
         assert gen.status_code == 202, gen.text
         job_id = gen.json()["job_id"]
 
         import time
+
         for _ in range(60):
             status = client.get(f"/api/synthetic/jobs/{job_id}").json()
             if status["status"] in ("done", "failed"):

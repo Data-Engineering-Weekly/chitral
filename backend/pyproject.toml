@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "aiofiles>=25.1.0",
+    "cryptography>=49.0.0",
     "fastapi>=0.128.1",
     "pandas>=3.0.3",
     "psycopg2-binary>=2.9.12",
@@ -36,7 +37,42 @@ dev-dependencies = [
     "pytest-asyncio>=0.23",
     "httpx>=0.27",
     "duckdb>=1.5.3",
+    "ruff>=0.9",
 ]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["app", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "F", "W", "I", "UP", "B", "SIM", "RUF",
+]
+ignore = [
+    "B008",   # Depends() in FastAPI defaults
+    "SIM108", # ternary sometimes hurts readability in connectors
+    "RUF002", # allow × in docstrings (scale notation)
+    "RUF003", # allow en-dash in comments
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "E402"]
+"app/api/connectors.py" = ["E501"]
+"app/api/synthetic.py" = ["E501"]
+"app/generation/column_generators.py" = ["E501"]
+"app/generation/engine.py" = ["B023", "E501"]
+"app/connectors/snowflake/client.py" = ["E501", "B904"]
+"app/connectors/snowflake/llm_json.py" = ["E501"]
+"app/connectors/snowflake/profiler.py" = ["B007"]
+"app/connectors/sqlite/profiler.py" = ["B007"]
+"app/core/jobs.py" = ["SIM105"]
+"app/core/secrets.py" = ["E501"]
+"app/schemas/relationship.py" = ["E501"]
+"tests/generation/test_tpch_golden.py" = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "tests"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

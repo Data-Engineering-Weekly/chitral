@@ -13,8 +13,10 @@ Security:
     holds a small number of real rows in memory only for prompt assembly.
   - The download response contains only synthetic data.
 """
+
 from __future__ import annotations
 
+import contextlib
 import logging
 import secrets
 from concurrent.futures import ThreadPoolExecutor
@@ -67,6 +69,7 @@ _executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="synthetic-")
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_snowflake_config(creds: SnowflakeCredentials) -> SnowflakeConfig:
     return SnowflakeConfig(
         account=creds.account,
@@ -104,9 +107,7 @@ def _make_mongodb_config(creds: MongoDBCredentials) -> MongoDBConfig:
     return MongoDBConfig(uri=creds.uri)
 
 
-_ConnectorConfig = (
-    SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig | MongoDBConfig
-)
+_ConnectorConfig = SnowflakeConfig | SQLiteConfig | PostgresConfig | MySQLConfig | MongoDBConfig
 
 
 def _connector_label(config: _ConnectorConfig) -> str:
@@ -158,8 +159,11 @@ def _run_synthesis_pipeline(
     Updates job progress at each stage. Never raises — all exceptions
     are caught and stored in job.error with status = FAILED.
     """
+
     def update(
-        msg: str, status: JobStatus = JobStatus.RUNNING, step: str | None = None,
+        msg: str,
+        status: JobStatus = JobStatus.RUNNING,
+        step: str | None = None,
     ) -> None:
         fields: dict = {"status": status, "progress_message": msg}
         if step is not None:
@@ -228,10 +232,15 @@ def _run_synthesis_pipeline(
         # Step 2: Filter relationships to selected tables only
         # ----------------------------------------------------------------
         selected_ds_ids = {ds.id for ds in datasets}
-        active_rels = [
-            r for r in relationships
-            if r.source_id in selected_ds_ids and r.target_id in selected_ds_ids
-        ] if body.preserve_relationships else []
+        active_rels = (
+            [
+                r
+                for r in relationships
+                if r.source_id in selected_ds_ids and r.target_id in selected_ds_ids
+            ]
+            if body.preserve_relationships
+            else []
+        )
 
         if body.preserve_relationships and not active_rels:
             update(
@@ -241,8 +250,9 @@ def _run_synthesis_pipeline(
             )
             job_store.update(
                 job_id,
-                diagnostic_warnings=["No relationships between selected tables; "
-                                     "per-table synthesis used."],
+                diagnostic_warnings=[
+                    "No relationships between selected tables; per-table synthesis used."
+                ],
             )
 
         # ----------------------------------------------------------------
@@ -250,9 +260,17 @@ def _run_synthesis_pipeline(
         # disk and completes the job itself)
         # ----------------------------------------------------------------
         _run_profile_engine(
-            job_id, body, datasets, active_rels, profiles, provider, update,
-            config=config, is_sqlite=is_sqlite,
-            row_counts=row_counts, json_schemas_map=json_schemas_map,
+            job_id,
+            body,
+            datasets,
+            active_rels,
+            profiles,
+            provider,
+            update,
+            config=config,
+            is_sqlite=is_sqlite,
+            row_counts=row_counts,
+            json_schemas_map=json_schemas_map,
             sink_spec=sink_spec,
         )
 
@@ -263,7 +281,7 @@ def _run_synthesis_pipeline(
             error=exc.user_message,
             progress_message="Failed",
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("Synthesis pipeline failed for job %s", job_id)
         # Sanitize message — never include raw data in error
         job_store.update(
@@ -322,7 +340,9 @@ def _run_profile_engine(
             step="fanout",
         )
         rel_profiles = provider.get_relationship_profiles(
-            body.database, body.schema_name, rel_specs,
+            body.database,
+            body.schema_name,
+            rel_specs,
         )
 
     # Cross-table conditioning: child columns profiled per parent-attribute
@@ -344,40 +364,43 @@ def _run_profile_engine(
         if child_cfg.get("discriminator_column"):
             existing = job_store.get(job_id)
             prior = (existing.diagnostic_warnings or []) if existing else []
-            job_store.update(job_id, diagnostic_warnings=prior + [
-                f"{child}: has its own discriminator column; cross-table "
-                f"conditioning on {parent}.{cond_col} skipped.",
-            ])
+            job_store.update(
+                job_id,
+                diagnostic_warnings=[
+                    *prior,
+                    f"{child}: has its own discriminator column; cross-table "
+                    f"conditioning on {parent}.{cond_col} skipped.",
+                ],
+            )
             continue
         cond_specs.append((parent, parent_col, cond_col, child, child_col))
 
     conditioned = []
     if cond_specs:
         update(
-            f"Profiling cross-table conditioning for {len(cond_specs)} "
-            "relationship(s)…",
+            f"Profiling cross-table conditioning for {len(cond_specs)} relationship(s)…",
             step="fanout",
         )
         conditioned = provider.get_conditioned_child_profiles(
-            body.database, body.schema_name, cond_specs,
+            body.database,
+            body.schema_name,
+            cond_specs,
             table_profiles={p.table_name: p for p in profiles},
         )
 
-    row_targets = {
-        t.table_name: t.output_rows for t in body.tables if t.output_rows
-    }
+    row_targets = {t.table_name: t.output_rows for t in body.tables if t.output_rows}
 
     # Opt-in LLM template tier: one upfront LLM call per configured JSON
     # column (template pool), then sample+mutate at scale — cost is O(1)
     # per column. Unconfigured JSON columns use the structural generator.
     llm_json_columns = {
-        (t.table_name, col)
-        for t in body.tables for col in (t.llm_json_columns or [])
+        (t.table_name, col) for t in body.tables for col in (t.llm_json_columns or [])
     }
     llm_generator = None
     if llm_json_columns:
         if settings.openai_api_key:
             from app.connectors.snowflake.llm_json import LLMJsonGenerator
+
             llm_generator = LLMJsonGenerator(
                 api_key=settings.openai_api_key,
                 model=settings.openai_model,
@@ -387,10 +410,14 @@ def _run_profile_engine(
         else:
             existing = job_store.get(job_id)
             prior = (existing.diagnostic_warnings or []) if existing else []
-            job_store.update(job_id, diagnostic_warnings=prior + [
-                "llm_json_columns configured but no OpenAI API key set; "
-                "using structural JSON generation.",
-            ])
+            job_store.update(
+                job_id,
+                diagnostic_warnings=[
+                    *prior,
+                    "llm_json_columns configured but no OpenAI API key set; "
+                    "using structural JSON generation.",
+                ],
+            )
 
     synthesizer = ProfileSynthesizer(
         datasets=datasets,
@@ -437,7 +464,9 @@ def _run_profile_engine(
     try:
         with ParquetArtifactWriter(job_dir) as writer:
             score, warnings = synthesizer.generate_to_sink(
-                writer.write_batch, scale=body.scale, progress=gen_progress,
+                writer.write_batch,
+                scale=body.scale,
+                progress=gen_progress,
             )
     except Exception:
         delete_job_dir(str(job_dir))
@@ -462,22 +491,25 @@ def _run_profile_engine(
             sink_config = sink_spec["config"]
             if isinstance(sink_config, SQLiteConfig):
                 written = write_artifacts_to_sqlite(
-                    str(job_dir), sink_config.db_path, table_names,
+                    str(job_dir),
+                    sink_config.db_path,
+                    table_names,
                     progress=lambda m: update(m, step="writing"),
                 )
             else:
                 written = write_artifacts_to_snowflake(
-                    str(job_dir), sink_config,
-                    sink_spec["database"], sink_spec["schema_name"], table_names,
+                    str(job_dir),
+                    sink_config,
+                    sink_spec["database"],
+                    sink_spec["schema_name"],
+                    table_names,
                     progress=lambda m: update(m, step="writing"),
                 )
-            complete_msg = (
-                f"Complete — wrote {written} table(s) to sink "
-                f"'{sink_spec['name']}'"
-            )
-        except Exception as exc:  # noqa: BLE001
+            complete_msg = f"Complete — wrote {written} table(s) to sink '{sink_spec['name']}'"
+        except Exception:
             logger.exception("Sink write failed for job %s", job_id)
-            warnings = warnings + [
+            warnings = [
+                *warnings,
                 "Sink write failed. Generated data is still available for download. "
                 "Check server logs for details.",
             ]
@@ -498,6 +530,7 @@ def _run_profile_engine(
 # ---------------------------------------------------------------------------
 # POST /api/synthetic/generate
 # ---------------------------------------------------------------------------
+
 
 @router.post("/generate", response_model=SynthesisJobResponse, status_code=202)
 async def generate_synthetic_data(
@@ -533,8 +566,7 @@ async def generate_synthetic_data(
     all_rels = crud.get_relationships(db)
     selected_ids = {ds.id for ds in datasets}
     relationships = [
-        r for r in all_rels
-        if r.source_id in selected_ids and r.target_id in selected_ids
+        r for r in all_rels if r.source_id in selected_ids and r.target_id in selected_ids
     ]
 
     # ---- Eagerly load lazy relationships and detach from session ----
@@ -543,15 +575,11 @@ async def generate_synthetic_data(
     for ds in datasets:
         _ = ds.fields
     for ds in datasets:
-        try:
+        with contextlib.suppress(Exception):
             make_transient(ds)
-        except Exception:  # noqa: BLE001
-            pass
     for r in relationships:
-        try:
+        with contextlib.suppress(Exception):
             make_transient(r)
-        except Exception:  # noqa: BLE001
-            pass
 
     # ---- Resolve authentication: saved data source or inline credentials ----
     if body.datasource_id is not None:
@@ -567,14 +595,16 @@ async def generate_synthetic_data(
             raise HTTPException(
                 status_code=422,
                 detail=f"Data source '{source.name}' is a sink — pick a "
-                       "source connection (real data) to generate from.",
+                "source connection (real data) to generate from.",
             )
         creds = build_credentials(source)
         # the source's stored database/schema win — the UI sends neither
-        body = body.model_copy(update={
-            "database": source.database,
-            "schema_name": source.schema_name,
-        })
+        body = body.model_copy(
+            update={
+                "database": source.database,
+                "schema_name": source.schema_name,
+            }
+        )
     else:
         creds = body.credentials
 
@@ -586,13 +616,14 @@ async def generate_synthetic_data(
         sink = crud.get_datasource(db, body.sink_id)
         if sink is None:
             raise HTTPException(
-                status_code=422, detail=f"Sink '{body.sink_id}' not found.",
+                status_code=422,
+                detail=f"Sink '{body.sink_id}' not found.",
             )
         if (sink.role or "source") != "sink":
             raise HTTPException(
                 status_code=422,
                 detail=f"Connection '{sink.name}' is a source — pick a "
-                       "connection saved with the sink role to write into.",
+                "connection saved with the sink role to write into.",
             )
         sink_creds = _build_creds(sink)
         if isinstance(sink_creds, SQLiteCredentials):
@@ -614,7 +645,8 @@ async def generate_synthetic_data(
                 "mongodb": "MongoDB",
             }
             label = _sink_labels.get(
-                sink_creds.connector_type, sink_creds.connector_type,
+                sink_creds.connector_type,
+                sink_creds.connector_type,
             )
             raise HTTPException(
                 status_code=422,
@@ -671,6 +703,7 @@ async def generate_synthetic_data(
 # GET /api/synthetic/jobs/{job_id}
 # ---------------------------------------------------------------------------
 
+
 @router.get("/jobs/{job_id}", response_model=SynthesisStatusResponse)
 async def get_synthesis_job_status(job_id: str) -> SynthesisStatusResponse:
     """Poll the status of a synthesis job."""
@@ -679,9 +712,7 @@ async def get_synthesis_job_status(job_id: str) -> SynthesisStatusResponse:
         raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
 
     download_url = (
-        f"/api/synthetic/jobs/{job_id}/download"
-        if job.status == JobStatus.DONE
-        else None
+        f"/api/synthetic/jobs/{job_id}/download" if job.status == JobStatus.DONE else None
     )
 
     return SynthesisStatusResponse(
@@ -703,6 +734,7 @@ async def get_synthesis_job_status(job_id: str) -> SynthesisStatusResponse:
 # GET /api/synthetic/jobs/{job_id}/download
 # ---------------------------------------------------------------------------
 
+
 @router.get("/jobs/{job_id}/download")
 async def download_synthetic_data(job_id: str, format: str = "csv"):
     """
@@ -723,22 +755,26 @@ async def download_synthetic_data(job_id: str, format: str = "csv"):
         )
     if job.artifact_dir is None:
         raise HTTPException(
-            status_code=410, detail="Download artifacts have expired.",
+            status_code=410,
+            detail="Download artifacts have expired.",
         )
     if format not in ("csv", "parquet"):
         raise HTTPException(
-            status_code=422, detail="format must be 'csv' or 'parquet'.",
+            status_code=422,
+            detail="format must be 'csv' or 'parquet'.",
         )
 
-    from app.core.artifacts import build_download_zip
     from fastapi.responses import FileResponse
+
+    from app.core.artifacts import build_download_zip
 
     try:
         zip_path = build_download_zip(job.artifact_dir, fmt=format)
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
         raise HTTPException(
-            status_code=410, detail="Download artifacts have expired.",
-        )
+            status_code=410,
+            detail="Download artifacts have expired.",
+        ) from exc
     return FileResponse(
         zip_path,
         media_type="application/zip",

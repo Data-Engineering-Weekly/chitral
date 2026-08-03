@@ -121,6 +121,10 @@ export interface DatasetResponse {
     description: string | null;
     owner: string | null;
     fields: FieldResponse[];
+    /** Saved source this table was imported from; null for ad-hoc / legacy. */
+    datasource_id?: string | null;
+    datasource_name?: string | null;
+    datasource_connector_type?: string | null;
 }
 
 export interface ColumnPairData {

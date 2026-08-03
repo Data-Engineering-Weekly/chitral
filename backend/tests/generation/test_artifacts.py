@@ -1,4 +1,5 @@
 """Disk-backed artifact lifecycle: Parquet streaming, ZIP building, cleanup."""
+
 from __future__ import annotations
 
 import io
@@ -30,7 +31,6 @@ def _batch(start: int, n: int) -> pa.RecordBatch:
 
 
 class TestParquetWriter:
-
     def test_multi_batch_roundtrip(self, tmp_path):
         with ParquetArtifactWriter(tmp_path) as writer:
             writer.write_batch("t1", _batch(0, 100))
@@ -51,7 +51,6 @@ class TestParquetWriter:
 
 
 class TestDownloadZip:
-
     @pytest.fixture
     def job_dir(self, tmp_path) -> Path:
         with ParquetArtifactWriter(tmp_path) as writer:
@@ -83,16 +82,18 @@ class TestDownloadZip:
 
 
 class TestEngineToSinkE2E:
-
     def test_generate_to_parquet_and_csv(self, users_orders, tmp_path):
         datasets, relationships, profiles, rel_profiles = users_orders
         synth = ProfileSynthesizer(
-            datasets=datasets, relationships=relationships,
-            profiles=profiles, rel_profiles=rel_profiles, seed=11,
+            datasets=datasets,
+            relationships=relationships,
+            profiles=profiles,
+            rel_profiles=rel_profiles,
+            seed=11,
         )
         synth.train([])
         with ParquetArtifactWriter(tmp_path) as writer:
-            score, warnings = synth.generate_to_sink(writer.write_batch)
+            score, _warnings = synth.generate_to_sink(writer.write_batch)
 
         assert score > 85
         users = pq.read_table(tmp_path / "users.parquet")
@@ -112,7 +113,6 @@ class TestEngineToSinkE2E:
 
 @pytest.mark.slow
 class TestLargeScaleSmoke:
-
     def test_million_rows_streams_in_batches(self, users_orders, tmp_path):
         """1M child rows stream through without accumulating in memory:
         the sink sees multiple batches and the Parquet output is complete."""
@@ -120,8 +120,11 @@ class TestLargeScaleSmoke:
 
         datasets, relationships, profiles, rel_profiles = users_orders
         synth = ProfileSynthesizer(
-            datasets=datasets, relationships=relationships,
-            profiles=profiles, rel_profiles=rel_profiles, seed=5,
+            datasets=datasets,
+            relationships=relationships,
+            profiles=profiles,
+            rel_profiles=rel_profiles,
+            seed=5,
             row_targets={"users": 100_000, "orders": 1_000_000},
         )
         synth.train([])
@@ -129,13 +132,15 @@ class TestLargeScaleSmoke:
         batch_counts: dict[str, int] = {}
         start = time.monotonic()
         with ParquetArtifactWriter(tmp_path) as writer:
+
             def counting_sink(table, batch):
                 batch_counts[table] = batch_counts.get(table, 0) + 1
                 writer.write_batch(table, batch)
+
             score, _ = synth.generate_to_sink(counting_sink)
         elapsed = time.monotonic() - start
 
-        assert batch_counts["orders"] == 10          # 1M / 100k batches
+        assert batch_counts["orders"] == 10  # 1M / 100k batches
         orders = pq.ParquetFile(tmp_path / "orders.parquet")
         assert orders.metadata.num_rows == 1_000_000
         assert score > 80

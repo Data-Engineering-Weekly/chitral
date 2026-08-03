@@ -13,6 +13,7 @@ Pipeline:
 Privacy: prompts contain only aggregate statistics and (optionally) a handful
 of sampled JSON values.  Set ``LLM_INCLUDE_FEW_SHOT=false`` to omit samples.
 """
+
 from __future__ import annotations
 
 import json
@@ -43,6 +44,7 @@ _DEFAULT_TEMPERATURE = 0.8
 @dataclass
 class GenerationStats:
     """Cumulative token/call statistics for a single JSON column generation."""
+
     total_prompt_tokens: int = 0
     total_completion_tokens: int = 0
     total_api_calls: int = 0
@@ -61,9 +63,7 @@ class LLMJsonGenerator:
         batch_size: int = 50,
     ) -> None:
         if OpenAI is None:
-            raise RuntimeError(
-                "openai is not installed. Run: uv sync --extra connectors"
-            )
+            raise RuntimeError("openai is not installed. Run: uv sync --extra connectors")
 
         self._client = OpenAI(api_key=api_key)
         self._model = model
@@ -72,7 +72,7 @@ class LLMJsonGenerator:
 
     def generate_json_column(
         self,
-        schema: "JsonColumnSchema",
+        schema: JsonColumnSchema,
         num_rows: int,
         context_df: pd.DataFrame | None = None,
         few_shot_samples: list[dict] | None = None,
@@ -101,18 +101,21 @@ class LLMJsonGenerator:
             batch_size = end - start
             ctx_slice = context_df.iloc[start:end] if context_df is not None else None
             user_msg = _build_user_message(
-                schema, batch_size, ctx_slice, few_shot_samples,
+                schema,
+                batch_size,
+                ctx_slice,
+                few_shot_samples,
             )
             result, batch_stats = self._call_api_with_retry(
-                system_msg, user_msg, batch_size, schema,
+                system_msg,
+                user_msg,
+                batch_size,
+                schema,
             )
             return start, end, result, batch_stats
 
         with ThreadPoolExecutor(max_workers=self._max_concurrent) as pool:
-            futures = [
-                pool.submit(_run_batch, start, end)
-                for start, end in batches
-            ]
+            futures = [pool.submit(_run_batch, start, end) for start, end in batches]
             for future in as_completed(futures):
                 start, end, result, batch_stats = future.result()
                 all_rows[start:end] = result
@@ -128,7 +131,7 @@ class LLMJsonGenerator:
         system_msg: str,
         user_msg: str,
         batch_size: int,
-        schema: "JsonColumnSchema",
+        schema: JsonColumnSchema,
     ) -> tuple[list[str | None], GenerationStats]:
         """Call OpenAI with retries on parse failures."""
         stats = GenerationStats(model=self._model)
@@ -158,8 +161,7 @@ class LLMJsonGenerator:
                     raise ValueError("Response 'rows' is not a list")
 
                 validated = [
-                    json.dumps(obj) if _validate_object(obj, schema) else None
-                    for obj in rows
+                    json.dumps(obj) if _validate_object(obj, schema) else None for obj in rows
                 ]
 
                 # Pad or trim to exact batch_size
@@ -169,11 +171,12 @@ class LLMJsonGenerator:
 
                 return validated, stats
 
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if attempt < _MAX_RETRIES:
                     logger.warning(
                         "LLM batch attempt %d failed (%s), retrying…",
-                        attempt + 1, exc,
+                        attempt + 1,
+                        exc,
                     )
                     time.sleep(_RETRY_BACKOFF[min(attempt, len(_RETRY_BACKOFF) - 1)])
                 else:
@@ -188,18 +191,19 @@ class LLMJsonGenerator:
 # Prompt builders
 # ---------------------------------------------------------------------------
 
+
 def _build_system_message() -> str:
     return (
         "You are a synthetic data generator. You produce realistic JSON objects "
         "that match a given schema. Each object must be internally consistent — "
         "related fields should have values that make sense together.\n"
-        "Return ONLY a JSON object with a key \"rows\" containing an array of generated objects.\n"
+        'Return ONLY a JSON object with a key "rows" containing an array of generated objects.\n'
         "Do not include any explanation, markdown, or text outside the JSON."
     )
 
 
 def _build_user_message(
-    schema: "JsonColumnSchema",
+    schema: JsonColumnSchema,
     batch_size: int,
     context_rows: pd.DataFrame | None,
     few_shot_samples: list[dict] | None,
@@ -219,7 +223,7 @@ def _build_user_message(
         if fi.top_values and fi.top_freqs:
             dist_parts = [
                 f'"{v}" ({f * 100:.0f}%)'
-                for v, f in zip(fi.top_values[:8], fi.top_freqs[:8])
+                for v, f in zip(fi.top_values[:8], fi.top_freqs[:8], strict=False)
             ]
             line += ": " + ", ".join(dist_parts)
         elif fi.value_type == "number" and fi.top_values:
@@ -242,7 +246,9 @@ def _build_user_message(
     if context_rows is not None and not context_rows.empty:
         ctx_cols = _select_context_columns(context_rows)
         if ctx_cols:
-            parts.append("\nContext (each generated object should be consistent with its corresponding row):")
+            parts.append(
+                "\nContext (each generated object should be consistent with its corresponding row):"
+            )
             for i, (_, row) in enumerate(context_rows.iterrows()):
                 vals = ", ".join(f"{c}={row[c]}" for c in ctx_cols if pd.notna(row[c]))
                 if vals:
@@ -251,8 +257,12 @@ def _build_user_message(
     # --- Rules section ---
     parts.append("\nRules:")
     parts.append("1. Respect the approximate frequency distribution for categorical fields.")
-    parts.append("2. For fields with presence < 100%, randomly omit the field from some objects at roughly the stated rate.")
-    parts.append("3. Related fields must be semantically consistent (e.g., Safari pairs with macOS/iOS, not Windows).")
+    parts.append(
+        "2. For fields with presence < 100%, randomly omit the field from some objects at roughly the stated rate."
+    )
+    parts.append(
+        "3. Related fields must be semantically consistent (e.g., Safari pairs with macOS/iOS, not Windows)."
+    )
     parts.append("4. Do not copy the examples verbatim — generate new realistic variations.")
 
     return "\n".join(parts)
@@ -262,7 +272,8 @@ def _build_user_message(
 # Validation
 # ---------------------------------------------------------------------------
 
-def _validate_object(obj: Any, schema: "JsonColumnSchema") -> bool:
+
+def _validate_object(obj: Any, schema: JsonColumnSchema) -> bool:
     """Check that a generated JSON object is structurally valid."""
     if not isinstance(obj, dict):
         return False
@@ -296,6 +307,7 @@ def _validate_object(obj: Any, schema: "JsonColumnSchema") -> bool:
 # Context column selection
 # ---------------------------------------------------------------------------
 
+
 def _select_context_columns(df: pd.DataFrame) -> list[str]:
     """Pick up to 5 low-cardinality, non-ID columns for prompt context."""
     candidates: list[tuple[str, int]] = []
@@ -322,6 +334,7 @@ def _select_context_columns(df: pd.DataFrame) -> list[str]:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _compute_batch_ranges(total: int, batch_size: int) -> list[tuple[int, int]]:
     """Split total rows into (start, end) batch ranges."""

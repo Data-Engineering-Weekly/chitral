@@ -1,4 +1,5 @@
 """Tests for PostgresProfiler against a live PostgreSQL database."""
+
 from __future__ import annotations
 
 import os
@@ -86,11 +87,12 @@ def seeded_profiler_db(postgres_config: PostgresConfig):
 
 @pytest.mark.integration
 class TestPostgresProfilerIntegration:
-
     def test_profile_users_table(self, seeded_profiler_db: PostgresConfig):
         profiler = PostgresProfiler(seeded_profiler_db)
         profile = profiler.profile_table(
-            seeded_profiler_db.database, "public", "users",
+            seeded_profiler_db.database,
+            "public",
+            "users",
         )
         assert profile.total_rows == 3
         email = profile.get_column("email")
@@ -102,11 +104,14 @@ class TestPostgresProfilerIntegration:
         assert user_id.pk_strategy == "sequential"
 
     def test_profile_orders_numeric_and_categorical(
-        self, seeded_profiler_db: PostgresConfig,
+        self,
+        seeded_profiler_db: PostgresConfig,
     ):
         profiler = PostgresProfiler(seeded_profiler_db)
         profile = profiler.profile_table(
-            seeded_profiler_db.database, "public", "orders",
+            seeded_profiler_db.database,
+            "public",
+            "orders",
         )
         assert profile.total_rows == 4
         amount = profile.get_column("amount")
@@ -125,13 +130,17 @@ class TestPostgresProfilerIntegration:
         profiler = PostgresProfiler(seeded_profiler_db)
         with pytest.raises(Exception, match="not found"):
             profiler.profile_table(
-                seeded_profiler_db.database, "public", "no_such_table",
+                seeded_profiler_db.database,
+                "public",
+                "no_such_table",
             )
 
     def test_boolean_true_rate(self, seeded_profiler_db: PostgresConfig):
         profiler = PostgresProfiler(seeded_profiler_db)
         profile = profiler.profile_table(
-            seeded_profiler_db.database, "public", "users",
+            seeded_profiler_db.database,
+            "public",
+            "users",
             column_types={"is_active": "BOOLEAN"},
         )
         active = profile.get_column("is_active")
@@ -140,7 +149,9 @@ class TestPostgresProfilerIntegration:
     def test_datetime_quantiles(self, seeded_profiler_db: PostgresConfig):
         profiler = PostgresProfiler(seeded_profiler_db)
         profile = profiler.profile_table(
-            seeded_profiler_db.database, "public", "users",
+            seeded_profiler_db.database,
+            "public",
+            "users",
             column_types={"signup_date": "TIMESTAMP"},
         )
         sd = profile.get_column("signup_date")
@@ -151,7 +162,9 @@ class TestPostgresProfilerIntegration:
     def test_generation_hints_derived(self, seeded_profiler_db: PostgresConfig):
         profiler = PostgresProfiler(seeded_profiler_db)
         profile = profiler.profile_table(
-            seeded_profiler_db.database, "public", "users",
+            seeded_profiler_db.database,
+            "public",
+            "users",
         )
         user_id = profile.get_column("user_id")
         assert user_id.pk_strategy is not None
@@ -161,7 +174,6 @@ class TestPostgresProfilerIntegration:
 
 @pytest.mark.integration
 class TestPostgresRelationshipProfiling:
-
     def test_fanout_distribution(self, seeded_profiler_db: PostgresConfig):
         profiler = PostgresProfiler(seeded_profiler_db)
         rels = profiler.profile_relationships(

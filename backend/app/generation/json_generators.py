@@ -17,6 +17,7 @@ a template per row and mutating its profiled TOP-LEVEL slots with
 structurally generated values (nested template values are kept verbatim).
 LLM cost is O(1) per column, not O(rows).
 """
+
 from __future__ import annotations
 
 import json
@@ -71,7 +72,7 @@ class StructuralJsonGenerator(ColumnGenerator):
          numeric quantiles / string length stats
     """
 
-    def __init__(self, schema: "JsonColumnSchema") -> None:
+    def __init__(self, schema: JsonColumnSchema) -> None:
         self._fields = schema.fields
         # top-level paths: profile-faithful sampler; nested: random values
         self._samplers = [
@@ -80,12 +81,14 @@ class StructuralJsonGenerator(ColumnGenerator):
         ]
 
     def generate(self, n, *, rng, batch_start=0):
-        per_path: list[tuple["JsonFieldInfo", np.ndarray, np.ndarray]] = []
-        for fi, sampler in zip(self._fields, self._samplers):
-            presence = (
-                fi.presence_rate if is_top_level(fi.key_path)
-                else _NESTED_PRESENCE_RATE
-            )
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
+        per_path: list[tuple[JsonFieldInfo, np.ndarray, np.ndarray]] = []
+        for fi, sampler in zip(self._fields, self._samplers, strict=False):
+            presence = fi.presence_rate if is_top_level(fi.key_path) else _NESTED_PRESENCE_RATE
             present = rng.random(n) < presence
             count = int(present.sum())
             values = sampler.sample(count, rng) if count else np.empty(0, dtype=object)
@@ -112,12 +115,21 @@ class _RandomPathSampler:
     stream, like every other generator.
     """
 
-    def __init__(self, fi: "JsonFieldInfo") -> None:
+    def __init__(self, fi: JsonFieldInfo) -> None:
         vtype = fi.value_type if fi.value_type in ("number", "boolean") else "string"
         self._vtype = vtype
         self._string_gen = StringPatternGenerator(None, 4, 12, 8.0)
 
     def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        """Sample ``sample``.
+
+        Args:
+            n: int.
+            rng: np.random.Generator.
+
+        Returns:
+            np.ndarray.
+        """
         if self._vtype == "number":
             return np.round(rng.random(n) * 1000.0, 4).astype(object)
         if self._vtype == "boolean":
@@ -128,7 +140,7 @@ class _RandomPathSampler:
 class _PathSampler:
     """Value sampler for one key path, honoring type_mix polymorphism."""
 
-    def __init__(self, fi: "JsonFieldInfo") -> None:
+    def __init__(self, fi: JsonFieldInfo) -> None:
         self._fi = fi
         mix = fi.type_mix or {fi.value_type if fi.value_type != "mixed" else "string": 1.0}
         types = sorted(mix)  # deterministic order
@@ -140,19 +152,29 @@ class _PathSampler:
         if fi.top_values:
             freqs = np.asarray(fi.top_freqs, dtype=np.float64).clip(min=0)
             total = freqs.sum()
-            self._top_cum = (
-                np.cumsum(freqs / total) if total > 0 else None
-            )
+            self._top_cum = np.cumsum(freqs / total) if total > 0 else None
             self._top_values = np.asarray(fi.top_values, dtype=object)
         else:
             self._top_cum = None
             self._top_values = None
 
         self._string_gen = StringPatternGenerator(
-            None, 1, max(int(fi.avg_length or 8) * 2, 2), fi.avg_length or 8,
+            None,
+            1,
+            max(int(fi.avg_length or 8) * 2, 2),
+            fi.avg_length or 8,
         )
 
     def sample(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        """Sample ``sample``.
+
+        Args:
+            n: int.
+            rng: np.random.Generator.
+
+        Returns:
+            np.ndarray.
+        """
         type_idx = np.searchsorted(self._type_cum, rng.random(n), side="right")
         type_idx = np.clip(type_idx, 0, len(self._types) - 1)
 
@@ -160,9 +182,9 @@ class _PathSampler:
             # profiled values, coerced to the picked type per row
             vi = np.searchsorted(self._top_cum, rng.random(n), side="right")
             raw = self._top_values[np.clip(vi, 0, len(self._top_values) - 1)]
-            return np.array([
-                _coerce(raw[i], self._types[type_idx[i]]) for i in range(n)
-            ], dtype=object)
+            return np.array(
+                [_coerce(raw[i], self._types[type_idx[i]]) for i in range(n)], dtype=object
+            )
 
         out = np.empty(n, dtype=object)
         for t_i, t in enumerate(self._types):
@@ -185,7 +207,9 @@ class _PathSampler:
             values = np.interp(rng.random(n), grid, np.asarray(q, dtype=np.float64))
         else:
             values = np.interp(
-                rng.random(n), (0.0, 1.0), _PATH_GRID_FALLBACK,
+                rng.random(n),
+                (0.0, 1.0),
+                _PATH_GRID_FALLBACK,
             )
         if all(float(v).is_integer() for v in (q or [])) and q:
             return np.rint(values).astype(np.int64)
@@ -209,7 +233,7 @@ class TemplateJsonGenerator(ColumnGenerator):
 
     def __init__(
         self,
-        schema: "JsonColumnSchema",
+        schema: JsonColumnSchema,
         llm_generator: Any,
         few_shot_samples: list[dict] | None = None,
         n_templates: int = DEFAULT_TEMPLATE_POOL,
@@ -217,17 +241,21 @@ class TemplateJsonGenerator(ColumnGenerator):
         self._schema = schema
         # mutate only top-level slots; nested template values stay verbatim
         self._samplers = {
-            fi.key_path: _PathSampler(fi)
-            for fi in schema.fields if is_top_level(fi.key_path)
+            fi.key_path: _PathSampler(fi) for fi in schema.fields if is_top_level(fi.key_path)
         }
         self._fallback = StructuralJsonGenerator(schema)
         self._templates = self._fetch_templates(
-            llm_generator, few_shot_samples, n_templates,
+            llm_generator,
+            few_shot_samples,
+            n_templates,
         )
         self.llm_stats = getattr(self, "llm_stats", None)
 
     def _fetch_templates(
-        self, llm_generator: Any, few_shot: list[dict] | None, n: int,
+        self,
+        llm_generator: Any,
+        few_shot: list[dict] | None,
+        n: int,
     ) -> list[dict]:
         try:
             series, stats = llm_generator.generate_json_column(
@@ -237,7 +265,7 @@ class TemplateJsonGenerator(ColumnGenerator):
                 few_shot_samples=few_shot,
             )
             self.llm_stats = stats
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning(
                 "LLM template generation failed for column '%s'; "
                 "falling back to structural generation.",
@@ -263,6 +291,11 @@ class TemplateJsonGenerator(ColumnGenerator):
         return templates
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         if not self._templates:
             return self._fallback.generate(n, rng=rng, batch_start=batch_start)
 
@@ -270,8 +303,7 @@ class TemplateJsonGenerator(ColumnGenerator):
 
         # Pre-sample mutated values per path (vectorized), then assemble.
         path_values: dict[str, np.ndarray] = {
-            path: sampler.sample(n, rng)
-            for path, sampler in self._samplers.items()
+            path: sampler.sample(n, rng) for path, sampler in self._samplers.items()
         }
 
         out = np.empty(n, dtype=object)

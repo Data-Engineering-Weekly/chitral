@@ -10,6 +10,7 @@ childless, and children then sample parents proportionally to weight.
 Referential integrity is guaranteed because children only ever sample
 from generated parent keys.
 """
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -32,6 +33,7 @@ _GRID = np.asarray(PERCENTILE_GRID)
 # Primary keys
 # ---------------------------------------------------------------------------
 
+
 class SequentialPkGenerator(ColumnGenerator):
     """start + global row index — unique across batches with no state."""
 
@@ -39,6 +41,11 @@ class SequentialPkGenerator(ColumnGenerator):
         self._start = int(start)
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         return self._start + batch_start + np.arange(n, dtype=np.int64)
 
 
@@ -48,6 +55,11 @@ class UuidPkGenerator(ColumnGenerator):
     independent so batches stay parallelizable."""
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         return StringPatternGenerator._uuids(n, rng)
 
 
@@ -58,25 +70,41 @@ class PatternPkGenerator(ColumnGenerator):
     suffix guarantees uniqueness while the prefix keeps the look.
     """
 
-    def __init__(self, profile: "ColumnProfile") -> None:
+    def __init__(self, profile: ColumnProfile) -> None:
         self._pattern = StringPatternGenerator(
-            profile.pattern_class, profile.min_length,
-            profile.max_length, profile.avg_length,
+            profile.pattern_class,
+            profile.min_length,
+            profile.max_length,
+            profile.avg_length,
         )
         self._pattern_class = profile.pattern_class
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         counters = batch_start + np.arange(n)
         if self._pattern_class == "digits":
             width = max(self._pattern._max, len(str(batch_start + n)))
             return np.array([str(c).zfill(width) for c in counters], dtype=object)
         prefixes = self._pattern.generate(n, rng=rng, batch_start=batch_start)
         return np.array(
-            [f"{p}-{c}" for p, c in zip(prefixes, counters)], dtype=object,
+            [f"{p}-{c}" for p, c in zip(prefixes, counters, strict=False)],
+            dtype=object,
         )
 
 
-def build_pk_generator(profile: "ColumnProfile") -> ColumnGenerator:
+def build_pk_generator(profile: ColumnProfile) -> ColumnGenerator:
+    """Build build pk generator.
+
+    Args:
+        profile: 'ColumnProfile'.
+
+    Returns:
+        ColumnGenerator.
+    """
     if profile.pk_strategy == "sequential":
         return SequentialPkGenerator(
             profile.min_value if profile.min_value is not None else 1,
@@ -94,8 +122,9 @@ def build_pk_generator(profile: "ColumnProfile") -> ColumnGenerator:
 # Foreign keys
 # ---------------------------------------------------------------------------
 
+
 def _fanout_weights(
-    rel_profile: "RelationshipProfile | None",
+    rel_profile: RelationshipProfile | None,
     uniforms: np.ndarray,
 ) -> np.ndarray:
     """Map per-parent uniform draws to fan-out weights."""
@@ -113,7 +142,8 @@ def _fanout_weights(
         return np.quantile(counts, q_levels, method="linear")
     if rel_profile.fanout_quantiles:
         return np.interp(
-            uniforms, _GRID,
+            uniforms,
+            _GRID,
             np.asarray(rel_profile.fanout_quantiles, dtype=np.float64),
         )
     return np.ones(n, dtype=np.float64)
@@ -130,7 +160,7 @@ class ForeignKeyGenerator(ColumnGenerator):
     def __init__(
         self,
         parent_keys: np.ndarray,
-        rel_profile: "RelationshipProfile | None",
+        rel_profile: RelationshipProfile | None,
         fanout_rng: np.random.Generator,
         hotness_uniforms: np.ndarray | None = None,
     ) -> None:
@@ -147,17 +177,14 @@ class ForeignKeyGenerator(ColumnGenerator):
             self._cum = np.array([1.0])
             return
 
-        if rel_profile is not None and (
-            rel_profile.fanout_counts or rel_profile.fanout_quantiles
-        ):
+        if rel_profile is not None and (rel_profile.fanout_counts or rel_profile.fanout_quantiles):
             uniforms = (
-                hotness_uniforms if hotness_uniforms is not None
-                else fanout_rng.random(n_parents)
+                hotness_uniforms if hotness_uniforms is not None else fanout_rng.random(n_parents)
             )
             weights = _fanout_weights(rel_profile, uniforms)
             childless = 1.0 - rel_profile.parents_with_children_ratio
             if childless > 0:
-                n_childless = int(round(childless * n_parents))
+                n_childless = round(childless * n_parents)
                 if n_childless >= n_parents:
                     n_childless = n_parents - 1
                 if n_childless > 0:
@@ -173,6 +200,11 @@ class ForeignKeyGenerator(ColumnGenerator):
         self._cum = np.cumsum(weights / total)
 
     def generate(self, n, *, rng, batch_start=0):
+        """Generate ``generate``.
+
+        Args:
+            n: Any.
+        """
         if len(self._parent_keys) == 0:
             self.last_indices = np.zeros(n, dtype=np.int64)
             return np.full(n, None, dtype=object)

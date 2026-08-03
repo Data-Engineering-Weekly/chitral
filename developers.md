@@ -21,6 +21,10 @@ This guide covers everything you need to run and deploy the SynthLayer platform 
   - [Building for Production](#building-the-frontend)
   - [Deploying to Production](#deploying-the-frontend)
 - [Running Both Together](#running-both-together)
+- [Contributing](#contributing)
+- [Architecture](#architecture)
+- [Testing](#testing)
+- [Coding Conventions](#coding-conventions)
 - [Environment Variables Reference](#environment-variables-reference)
 
 ---
@@ -110,11 +114,19 @@ APP_NAME=SynthLayer
 APP_VERSION=0.1.0
 # Localhost frontends only by default. JSON array. Do not use ["*"] without auth.
 CORS_ORIGINS=["http://localhost:5173","http://127.0.0.1:5173","http://localhost:3000","http://127.0.0.1:3000"]
+
+# Optional: pin Fernet key for encrypting saved connector credentials.
+# Generate: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+# If unset, the backend creates backend/.datasource_key on first encrypt.
+# DATASOURCE_ENCRYPTION_KEY=
 ```
 
 > **Security:** SynthLayer has **no API authentication**. Saved data-source
-> passwords are stored **in plaintext** in `synthlayer.db`. Use only on a
+> credentials are **encrypted at rest** (Fernet) in `synthlayer.db`. Protect
+> `DATASOURCE_ENCRYPTION_KEY` / `backend/.datasource_key`. Use only on a
 > trusted local machine. See the root [README](README.md) security section.
+>
+> If you don't set DATASOURCE_ENCRYPTION_KEY, a key is auto-generated at backend/.datasource_key. Saved datasource credentials are not portable across machines or fresh clones unless you pin that env var (or copy the key file along with the database).
 
 For a Snowflake-connected workflow, add your Snowflake credentials:
 
@@ -229,10 +241,30 @@ The app starts at **http://localhost:5173** by default. It expects the backend A
 
 ### Linting
 
+From the repo root:
+
+```bash
+make lint          # backend (ruff) + frontend (eslint)
+make lint-backend  # ruff only
+cd frontend && npm run lint   # eslint only
+```
+
+Backend lint/format:
+
+```bash
+cd backend
+uv run ruff check app tests
+uv run ruff format app tests
+```
+
+### Frontend Unit Tests
+
 ```bash
 cd frontend
-npm run lint
+npm run test:unit
 ```
+
+Uses [Vitest](https://vitest.dev/) for fast component/hook tests (e.g. `src/hooks/*.test.ts`).
 
 ### Building the Frontend
 
@@ -320,6 +352,150 @@ The frontend dev server proxies API calls to the backend automatically via the V
 
 ---
 
+## Contributing
+
+SynthLayer is open source under the [MIT License](LICENSE).
+
+### Branching and pull requests
+
+1. Fork the repository and create a feature branch from `main` (e.g. `feat/postgres-sink` or `fix/import-warnings`).
+2. Keep changes focused — one logical change per PR when possible.
+3. Run the full check suite locally before opening a PR (see [Testing](#testing) and `make ci` below).
+4. Open a pull request with:
+   - A short summary of **why** the change is needed
+   - A **test plan** checklist (what you ran, what you could not run)
+5. Expect review feedback on correctness, tests, and consistency with existing patterns. We do not require a CLA.
+
+### What we look for
+
+- Tests for behavior changes (backend pytest and/or frontend Vitest/Playwright as appropriate)
+- No committed secrets (`.env`, `backend/.datasource_key`, credentials)
+- Google-style docstrings on new public Python APIs
+- Ruff-clean backend code (`make lint-backend`)
+
+---
+
+## Architecture
+
+Before changing backend behavior, read **[backend/ARCHITECTURE.md](backend/ARCHITECTURE.md)** — it explains the layered layout (`api/` → `crud/` → `models/`, connector ABCs, generation engine) and common extension points.
+
+For connector design history and Snowflake-specific details, see also `spec/connectors.md`.
+
+### How to add a new connector
+
+1. **Implement the ABCs** in `backend/app/connectors/<name>/`:
+   - `client.py` — `BaseConnector` (schema introspection, `test_connection`)
+   - `profiler.py` — extends `BaseProfiler` (aggregate SQL profiling)
+   - `sampler.py` — row sampling for JSON/LLM few-shot (SQL connectors can extend `SqlTableSampler` in `connectors/sql_sampler.py`)
+   - `inferrer.py` — `BaseRelationshipInferrer` (FK metadata inferrers can extend `InformationSchemaFkInferrer` in `connectors/fk_inferrer.py`)
+2. **Add Pydantic credential/request schemas** in `backend/app/schemas/connector.py`.
+3. **Register API routes** in `backend/app/api/connectors.py` (`/test`, `/introspect`, `/infer-relationships`, `/import`).
+4. **Wire saved sources** — extend `build_credentials` / dispatch in `backend/app/api/datasources.py` if the connector supports predefined connections.
+5. **Frontend** — add a form tab in `ConnectorsSidebar`, hooks in `useSnowflakeIntrospect.ts` (or a sibling hook), and types in `frontend/src/types/api.ts`.
+6. **Tests** — unit tests under `backend/tests/connectors/`; Docker integration tests via `make test-db-up` when the warehouse has a container recipe in `docker-compose.test.yml`.
+
+### Planned refactors (not required for new connectors)
+
+These are known duplication hotspots — safe to leave as-is for now:
+
+- **`backend/app/api/connectors.py`** — repeated per-connector route handlers (`/test`, `/introspect`, `/import`) could become a generic registry; deferred to avoid a large risky refactor before OSS.
+- **MongoDB profiler** — shares patterns with SQL profilers but document-model stats differ enough that a shared base has not been extracted yet.
+
+---
+
+## Testing
+
+### Backend unit tests
+
+```bash
+make test
+# or
+cd backend && uv run pytest -v
+```
+
+### Frontend unit tests
+
+```bash
+cd frontend && npm run test:unit
+```
+
+### End-to-end browser tests (Playwright)
+
+Playwright auto-starts backend + frontend dev servers (see `frontend/playwright.config.ts`).
+
+```bash
+make test:e2e
+# or
+cd frontend && npx playwright test
+```
+
+Headed mode for debugging: `npx playwright test --headed`
+
+Shared helpers live in `frontend/e2e/helpers.ts`. Core specs: `canvas.spec.ts`, `context-menu.spec.ts`.
+
+### Connector integration tests (Docker)
+
+Postgres, MySQL, and MongoDB integration tests require local containers:
+
+```bash
+make test-db-up          # Postgres :5433, MySQL :3307, MongoDB :27018
+make test-postgres       # or test-mysql / test-mongodb / test-*-profiler / test-*-api
+make test-db-down
+```
+
+Without these services, `make test` skips ~88 integration-marked tests by design.
+
+### Full CI pipeline (local)
+
+```bash
+make ci
+```
+
+Runs, in order: `make install` (backend + frontend deps) → `make test` (backend pytest) → `make lint` (ruff + eslint) → `make build` (frontend production build).
+
+---
+
+## Coding Conventions
+
+### Python docstrings
+
+Use **Google-style** docstrings on public classes and functions in `backend/app/`:
+
+```python
+def sample_table(self, database: str, schema: str, table: str) -> TableSample:
+    """Fetch random rows from a single table.
+
+    Args:
+        database: Catalog/database name.
+        schema: Schema namespace.
+        table: Table to sample.
+
+    Returns:
+        Sampled rows packaged as a ``TableSample``.
+
+    Raises:
+        ConnectorError: When the table is empty or sampling fails.
+    """
+```
+
+### Python linting (Ruff)
+
+Configuration lives in `backend/pyproject.toml` under `[tool.ruff]`. Before committing backend changes:
+
+```bash
+cd backend
+uv run ruff check app tests --fix
+uv run ruff format app tests
+```
+
+Or from the repo root: `make lint-backend`.
+
+### TypeScript / frontend
+
+ESLint 9 flat config in `frontend/eslint.config.js`. Run `npm run lint` or `make lint`.
+
+---
+
 ## Environment Variables Reference
 
 ### Backend (`backend/.env`)
@@ -331,6 +507,10 @@ The frontend dev server proxies API calls to the backend automatically via the V
 | `APP_NAME` | `SynthLayer` | App name shown in docs |
 | `APP_VERSION` | `0.1.0` | App version shown in docs |
 | `CORS_ORIGINS` | localhost Vite/CRA origins (JSON array) | Allowed browser origins. Override for other hosts; never use `["*"]` without auth. |
+| `DATASOURCE_ENCRYPTION_KEY` | — | Optional Fernet key (url-safe base64) for encrypting saved data-source credentials at rest. Generate: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. If unset, the backend writes `backend/.datasource_key` on first encrypt. |
+| `MONGODB_URL` | — | Optional dev URI; prevents pydantic-settings from rejecting the env var. Connector requests still pass credentials explicitly. |
+| `OPENAI_API_KEY` | — | Required for LLM-assisted JSON/VARIANT column synthesis |
+| `OPENAI_MODEL` | `gpt-4o-mini` | OpenAI model name for JSON synthesis |
 | `SNOWFLAKE_ACCOUNT` | — | Snowflake account identifier |
 | `SNOWFLAKE_USER` | — | Snowflake username |
 | `SNOWFLAKE_PASSWORD` | — | Snowflake password |

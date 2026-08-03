@@ -3,8 +3,10 @@ Unit tests for SnowflakeSampler.
 
 All Snowflake connections are mocked — no real Snowflake instance required.
 """
+
 from __future__ import annotations
 
+import contextlib
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -12,10 +14,10 @@ import pytest
 
 from app.connectors.snowflake.sampler import SnowflakeSampler, TableSample
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
 
 def make_config():
     cfg = MagicMock()
@@ -48,8 +50,8 @@ def make_df_conn(rows: list[tuple], columns: list[str]):
 # Tests: basic sampling
 # ---------------------------------------------------------------------------
 
-class TestSampleTable:
 
+class TestSampleTable:
     def test_returns_table_sample_dataframe(self):
         """sample_table() returns a TableSample with a non-empty DataFrame."""
         rows = [(1, "Alice"), (2, "Bob"), (3, "Carol")]
@@ -75,8 +77,10 @@ class TestSampleTable:
         rows = [(i,) for i in range(100)]
         conn = make_df_conn(rows, ["id"])
         sampler = make_sampler_with_conn(conn)
-        result = sampler.sample_table(
-            "DB", "SCH", "BIG_TABLE",
+        sampler.sample_table(
+            "DB",
+            "SCH",
+            "BIG_TABLE",
             max_rows=100,
             estimated_row_count=1_000_000,
         )
@@ -90,14 +94,16 @@ class TestSampleTable:
         cursor = MagicMock()
         cursor.description = [("id",)]
         cursor.fetchall.side_effect = [
-            [(i,) for i in range(5)],        # TABLESAMPLE → too few rows
-            [(i,) for i in range(100)],      # ORDER BY RANDOM()
+            [(i,) for i in range(5)],  # TABLESAMPLE → too few rows
+            [(i,) for i in range(100)],  # ORDER BY RANDOM()
         ]
         conn = MagicMock()
         conn.cursor.return_value = cursor
         sampler = make_sampler_with_conn(conn)
         result = sampler.sample_table(
-            "DB", "SCH", "TBL",
+            "DB",
+            "SCH",
+            "TBL",
             max_rows=100,
             estimated_row_count=1_000_000,
         )
@@ -109,6 +115,7 @@ class TestSampleTable:
     def test_raises_connector_error_when_table_empty(self):
         """Empty table raises ConnectorError with a clear message."""
         from app.connectors.base import ConnectorError
+
         conn = make_df_conn([], ["id"])
         sampler = make_sampler_with_conn(conn)
         with pytest.raises(ConnectorError, match="no rows to sample"):
@@ -117,6 +124,7 @@ class TestSampleTable:
     def test_raises_connector_error_on_snowflake_failure(self):
         """Raw Snowflake exceptions are wrapped in ConnectorError."""
         from app.connectors.base import ConnectorError
+
         conn = MagicMock()
         conn.cursor.return_value.execute.side_effect = RuntimeError("query failed")
         sampler = make_sampler_with_conn(conn)
@@ -126,13 +134,12 @@ class TestSampleTable:
     def test_connection_always_closed(self):
         """conn.close() is called even if an exception is raised."""
         from app.connectors.base import ConnectorError
+
         conn = MagicMock()
         conn.cursor.return_value.execute.side_effect = RuntimeError("boom")
         sampler = make_sampler_with_conn(conn)
-        try:
+        with contextlib.suppress(ConnectorError):
             sampler.sample_table("DB", "SCH", "TBL")
-        except ConnectorError:
-            pass
         conn.close.assert_called_once()
 
 
@@ -140,8 +147,8 @@ class TestSampleTable:
 # Tests: JSON few-shot sample extraction
 # ---------------------------------------------------------------------------
 
-class TestSampleWithJsonSchemas:
 
+class TestSampleWithJsonSchemas:
     def test_json_schemas_extracts_raw_few_shot_samples(self):
         """Passing json_schemas captures raw JSON dicts for LLM few-shot
         prompting; the sampled column itself stays intact."""
@@ -158,15 +165,20 @@ class TestSampleWithJsonSchemas:
             column_name="properties",
             total_json_rows=2,
             fields=[
-                JsonFieldInfo(key_path="browser", value_type="string",
-                              presence_rate=1.0, distinct_count=2),
-                JsonFieldInfo(key_path="page", value_type="string",
-                              presence_rate=1.0, distinct_count=2),
+                JsonFieldInfo(
+                    key_path="browser", value_type="string", presence_rate=1.0, distinct_count=2
+                ),
+                JsonFieldInfo(
+                    key_path="page", value_type="string", presence_rate=1.0, distinct_count=2
+                ),
             ],
         )
 
         result = sampler.sample_table(
-            "DB", "SCH", "EVENTS", max_rows=10,
+            "DB",
+            "SCH",
+            "EVENTS",
+            max_rows=10,
             json_schemas={"properties": js},
         )
 
@@ -198,13 +210,17 @@ class TestSampleWithJsonSchemas:
             column_name="properties",
             total_json_rows=1,
             fields=[
-                JsonFieldInfo(key_path="browser", value_type="string",
-                              presence_rate=1.0, distinct_count=1),
+                JsonFieldInfo(
+                    key_path="browser", value_type="string", presence_rate=1.0, distinct_count=1
+                ),
             ],
         )
 
         result = sampler.sample_table(
-            "DB", "SCH", "EVENTS", max_rows=10,
+            "DB",
+            "SCH",
+            "EVENTS",
+            max_rows=10,
             json_schemas={"properties": js},
         )
 
@@ -216,8 +232,8 @@ class TestSampleWithJsonSchemas:
 # Tests: sample_tables (convenience)
 # ---------------------------------------------------------------------------
 
-class TestSampleTables:
 
+class TestSampleTables:
     def test_sample_tables_calls_sample_table_per_name(self):
         """sample_tables() delegates to sample_table() once per table."""
         sampler = SnowflakeSampler(make_config())
@@ -232,7 +248,9 @@ class TestSampleTables:
         sampler = SnowflakeSampler(make_config())
         sampler.sample_table = MagicMock(return_value=MagicMock(spec=TableSample))
         sampler.sample_tables(
-            "DB", "SCH", ["T1"],
+            "DB",
+            "SCH",
+            ["T1"],
             row_counts={"T1": 5_000_000},
         )
         call_kwargs = sampler.sample_table.call_args.kwargs

@@ -8,15 +8,16 @@ When a _synthlayer_column_types metadata table exists (created by
 import_csv_to_sqlite.py), original Snowflake types are used for type-aware
 profiling. Otherwise SQLite type affinities are mapped.
 """
+
 from __future__ import annotations
 
-import json
 import logging
 import math
 import sqlite3
 from typing import Any
 
 from app.connectors.base import BaseProfiler, ConnectorError
+from app.connectors.snowflake.json_flattener import JsonColumnSchema, JsonFieldInfo
 from app.connectors.snowflake.profiler import (
     FANOUT_EXACT_THRESHOLD,
     PATTERN_CLASSES,
@@ -28,7 +29,6 @@ from app.connectors.snowflake.profiler import (
     derive_generation_hints,
     is_string_like,
 )
-from app.connectors.snowflake.json_flattener import JsonColumnSchema, JsonFieldInfo
 from app.connectors.sqlite.client import detect_json_columns
 from app.connectors.types import is_boolean, is_datetime, is_json, is_numerical
 
@@ -97,7 +97,9 @@ class SQLiteProfiler(BaseProfiler):
         return cursor.fetchone()[0] > 0
 
     def _get_column_types(
-        self, conn: sqlite3.Connection, table: str,
+        self,
+        conn: sqlite3.Connection,
+        table: str,
     ) -> dict[str, str]:
         """Return {col_name: data_type} from metadata or PRAGMA.
 
@@ -119,9 +121,14 @@ class SQLiteProfiler(BaseProfiler):
 
         pragma_rows = conn.execute(f'PRAGMA table_info("{table}")').fetchall()
         sqlite_type_map = {
-            "INTEGER": "INTEGER", "INT": "INTEGER", "REAL": "FLOAT",
-            "FLOAT": "FLOAT", "DOUBLE": "FLOAT", "NUMERIC": "DECIMAL",
-            "BOOLEAN": "BOOLEAN", "BLOB": "BINARY",
+            "INTEGER": "INTEGER",
+            "INT": "INTEGER",
+            "REAL": "FLOAT",
+            "FLOAT": "FLOAT",
+            "DOUBLE": "FLOAT",
+            "NUMERIC": "DECIMAL",
+            "BOOLEAN": "BOOLEAN",
+            "BLOB": "BINARY",
         }
         text_cols: list[str] = []
         for row in pragma_rows:
@@ -142,7 +149,7 @@ class SQLiteProfiler(BaseProfiler):
         try:
             conn.execute("SELECT json('{}')").fetchone()
             return True
-        except Exception:  # noqa: BLE001
+        except Exception:
             return False
 
     # ------------------------------------------------------------------
@@ -157,6 +164,18 @@ class SQLiteProfiler(BaseProfiler):
         column_types: dict[str, str] | None = None,
         discriminator_column: str | None = None,
     ) -> TableProfile:
+        """Profile profile table.
+
+        Args:
+            database: str.
+            schema: str.
+            table: str.
+            column_types: dict[str, str] | None.
+            discriminator_column: str | None.
+
+        Returns:
+            TableProfile.
+        """
         column_types = column_types or {}
         conn = self._get_connection()
         try:
@@ -196,15 +215,22 @@ class SQLiteProfiler(BaseProfiler):
             if total_rows == 0:
                 columns = [
                     ColumnProfile(
-                        column_name=name, data_type=lb_type, total_rows=0,
-                        null_count=0, null_rate=0.0, distinct_count=0,
+                        column_name=name,
+                        data_type=lb_type,
+                        total_rows=0,
+                        null_count=0,
+                        null_rate=0.0,
+                        distinct_count=0,
                         cardinality_ratio=0.0,
                     )
                     for name, lb_type in col_info
                 ]
                 return TableProfile(
-                    table_name=table, schema_name=schema, database=database,
-                    total_rows=0, columns=columns,
+                    table_name=table,
+                    schema_name=schema,
+                    database=database,
+                    total_rows=0,
+                    columns=columns,
                 )
 
             # -- Batch 1: null counts + distinct counts for ALL columns --
@@ -212,12 +238,13 @@ class SQLiteProfiler(BaseProfiler):
             for col_name, _ in col_info:
                 safe = f'"{col_name}"'
                 univ_parts.append(
-                    f'SUM(CASE WHEN {safe} IS NULL THEN 1 ELSE 0 END)',
+                    f"SUM(CASE WHEN {safe} IS NULL THEN 1 ELSE 0 END)",
                 )
-                univ_parts.append(f'COUNT(DISTINCT {safe})')
+                univ_parts.append(f"COUNT(DISTINCT {safe})")
 
             univ_row = self._execute(
-                conn, f'SELECT {", ".join(univ_parts)} FROM "{table}"',
+                conn,
+                f'SELECT {", ".join(univ_parts)} FROM "{table}"',
             )[0]
 
             profiles: dict[str, ColumnProfile] = {}
@@ -235,19 +262,22 @@ class SQLiteProfiler(BaseProfiler):
                 )
 
             # -- Batch 2: numeric stats (min/max/avg/stddev) --
-            numeric_cols = [
-                name for name, lb_type in col_info if is_numerical(lb_type)
-            ]
+            numeric_cols = [name for name, lb_type in col_info if is_numerical(lb_type)]
             if numeric_cols:
                 num_parts: list[str] = []
                 for col_name in numeric_cols:
                     safe = f'"{col_name}"'
-                    num_parts.extend([
-                        f'MIN({safe})', f'MAX({safe})',
-                        f'AVG({safe})', f'AVG({safe} * {safe})',
-                    ])
+                    num_parts.extend(
+                        [
+                            f"MIN({safe})",
+                            f"MAX({safe})",
+                            f"AVG({safe})",
+                            f"AVG({safe} * {safe})",
+                        ]
+                    )
                 num_row = self._execute(
-                    conn, f'SELECT {", ".join(num_parts)} FROM "{table}"',
+                    conn,
+                    f'SELECT {", ".join(num_parts)} FROM "{table}"',
                 )[0]
 
                 for i, col_name in enumerate(numeric_cols):
@@ -267,7 +297,9 @@ class SQLiteProfiler(BaseProfiler):
                                 "Column %s.%s is typed %s but contains "
                                 "non-numeric data; falling back to "
                                 "categorical profiling.",
-                                table, col_name, p.data_type,
+                                table,
+                                col_name,
+                                p.data_type,
                             )
                             p.data_type = "VARCHAR"
 
@@ -278,23 +310,24 @@ class SQLiteProfiler(BaseProfiler):
                     if p.min_value is None or is_string_like(p.data_type):
                         continue
                     qvals = self._collect_quantiles(
-                        conn, table, f'"{col_name}"',
+                        conn,
+                        table,
+                        f'"{col_name}"',
                         non_null=total_rows - p.null_count,
                     )
                     if qvals:
                         p.quantiles = qvals
 
             # -- Batch 3: datetime stats (min/max) --
-            datetime_cols = [
-                name for name, lb_type in col_info if is_datetime(lb_type)
-            ]
+            datetime_cols = [name for name, lb_type in col_info if is_datetime(lb_type)]
             if datetime_cols:
                 dt_parts: list[str] = []
                 for col_name in datetime_cols:
                     safe = f'"{col_name}"'
-                    dt_parts.extend([f'MIN({safe})', f'MAX({safe})'])
+                    dt_parts.extend([f"MIN({safe})", f"MAX({safe})"])
                 dt_row = self._execute(
-                    conn, f'SELECT {", ".join(dt_parts)} FROM "{table}"',
+                    conn,
+                    f'SELECT {", ".join(dt_parts)} FROM "{table}"',
                 )[0]
 
                 for i, col_name in enumerate(datetime_cols):
@@ -311,8 +344,9 @@ class SQLiteProfiler(BaseProfiler):
                     if p.min_datetime is None:
                         continue
                     qvals = self._collect_quantiles(
-                        conn, table,
-                        f'CAST(strftime(\'%s\', "{col_name}") AS REAL)',
+                        conn,
+                        table,
+                        f"CAST(strftime('%s', \"{col_name}\") AS REAL)",
                         non_null=total_rows - p.null_count,
                         order_expr=f'"{col_name}"',
                     )
@@ -320,17 +354,16 @@ class SQLiteProfiler(BaseProfiler):
                         p.quantiles = qvals
 
             # -- Boolean true rates --
-            boolean_cols = [
-                name for name, lb_type in col_info if is_boolean(lb_type)
-            ]
+            boolean_cols = [name for name, lb_type in col_info if is_boolean(lb_type)]
             if boolean_cols:
                 bool_parts = [
-                    f'SUM(CASE WHEN "{c}" IN (1, \'1\', \'true\', \'TRUE\', \'True\') '
+                    f"SUM(CASE WHEN \"{c}\" IN (1, '1', 'true', 'TRUE', 'True') "
                     f'THEN 1.0 ELSE 0.0 END) / COUNT("{c}")'
                     for c in boolean_cols
                 ]
                 bool_row = self._execute(
-                    conn, f'SELECT {", ".join(bool_parts)} FROM "{table}"',
+                    conn,
+                    f'SELECT {", ".join(bool_parts)} FROM "{table}"',
                 )[0]
                 for i, col_name in enumerate(boolean_cols):
                     if bool_row[i] is not None:
@@ -338,31 +371,33 @@ class SQLiteProfiler(BaseProfiler):
 
             # -- String length stats + pattern classification --
             string_cols = [
-                name for name, lb_type in col_info
-                if is_string_like(profiles[name].data_type)
+                name for name, lb_type in col_info if is_string_like(profiles[name].data_type)
             ]
             if string_cols:
                 str_parts: list[str] = []
                 pattern_offsets: dict[str, int] = {}
                 for col_name in string_cols:
                     safe = f'"{col_name}"'
-                    str_parts.extend([
-                        f'MIN(LENGTH({safe}))', f'MAX(LENGTH({safe}))',
-                        f'AVG(LENGTH({safe}))',
-                    ])
+                    str_parts.extend(
+                        [
+                            f"MIN(LENGTH({safe}))",
+                            f"MAX(LENGTH({safe}))",
+                            f"AVG(LENGTH({safe}))",
+                        ]
+                    )
                     p = profiles[col_name]
                     non_null = total_rows - p.null_count
-                    if (
-                        p.distinct_count > _CATEGORICAL_MAX_DISTINCT
-                        or (non_null > 0 and p.distinct_count >= non_null)
+                    if p.distinct_count > _CATEGORICAL_MAX_DISTINCT or (
+                        non_null > 0 and p.distinct_count >= non_null
                     ):
                         pattern_offsets[col_name] = len(str_parts)
                         str_parts.extend(
-                            f'SUM(CASE WHEN {cond} THEN 1 ELSE 0 END)'
+                            f"SUM(CASE WHEN {cond} THEN 1 ELSE 0 END)"
                             for cond in _sqlite_pattern_conditions(safe)
                         )
                 str_row = self._execute(
-                    conn, f'SELECT {", ".join(str_parts)} FROM "{table}"',
+                    conn,
+                    f'SELECT {", ".join(str_parts)} FROM "{table}"',
                 )[0]
 
                 offset = 0
@@ -396,12 +431,12 @@ class SQLiteProfiler(BaseProfiler):
                     safe = f'"{col_name}"'
                     freq_rows = self._execute(
                         conn,
-                        f'SELECT CAST({safe} AS TEXT), COUNT(*) AS freq '
+                        f"SELECT CAST({safe} AS TEXT), COUNT(*) AS freq "
                         f'FROM "{table}" '
-                        f'WHERE {safe} IS NOT NULL '
-                        f'GROUP BY {safe} '
-                        f'ORDER BY freq DESC '
-                        f'LIMIT {_CATEGORICAL_MAX_DISTINCT}',
+                        f"WHERE {safe} IS NOT NULL "
+                        f"GROUP BY {safe} "
+                        f"ORDER BY freq DESC "
+                        f"LIMIT {_CATEGORICAL_MAX_DISTINCT}",
                     )
                     if freq_rows:
                         total_non_null = total_rows - p.null_count
@@ -427,7 +462,10 @@ class SQLiteProfiler(BaseProfiler):
                     if total_json_rows > 0:
                         try:
                             js = self._discover_json_schema(
-                                conn, table, col_name, total_json_rows,
+                                conn,
+                                table,
+                                col_name,
+                                total_json_rows,
                             )
                             if js.fields:
                                 json_schemas[col_name] = js
@@ -435,7 +473,8 @@ class SQLiteProfiler(BaseProfiler):
                             logger.warning(
                                 "JSON schema discovery failed for %s.%s; "
                                 "falling back to categorical.",
-                                table, col_name,
+                                table,
+                                col_name,
                             )
 
             for p in profiles.values():
@@ -452,8 +491,12 @@ class SQLiteProfiler(BaseProfiler):
 
             if discriminator_column:
                 self._profile_discriminator(
-                    conn, table, discriminator_column, profiles,
-                    total_rows, result,
+                    conn,
+                    table,
+                    discriminator_column,
+                    profiles,
+                    total_rows,
+                    result,
                 )
 
             return result
@@ -482,9 +525,9 @@ class SQLiteProfiler(BaseProfiler):
         all-null, unique) disable conditioning with a profiling warning.
         """
         from app.connectors.snowflake.profiler import (
+            _DISCRIMINATOR_MIN_GROUP_ROWS,
             DISCRIMINATOR_MAX_GROUPS,
             OTHER_GROUP,
-            _DISCRIMINATOR_MIN_GROUP_ROWS,
             DiscriminatorProfile,
             GroupStats,
         )
@@ -515,7 +558,7 @@ class SQLiteProfiler(BaseProfiler):
                 conn,
                 f'SELECT {safe_disc}, COUNT(*) FROM "{table}" '
                 f'WHERE "{disc_col}" IS NOT NULL '
-                f'GROUP BY 1 ORDER BY 2 DESC LIMIT {DISCRIMINATOR_MAX_GROUPS + 1}',
+                f"GROUP BY 1 ORDER BY 2 DESC LIMIT {DISCRIMINATOR_MAX_GROUPS + 1}",
             )
         except ConnectorError:
             result.profiling_warnings.append(
@@ -539,16 +582,15 @@ class SQLiteProfiler(BaseProfiler):
                 f"grouped as '{OTHER_GROUP}'.",
             )
 
-        labels_sql = ", ".join("'" + g.replace("'", "''") + "'" for g in groups
-                               if g != OTHER_GROUP)
+        labels_sql = ", ".join("'" + g.replace("'", "''") + "'" for g in groups if g != OTHER_GROUP)
         bucket = (
-            f"CASE WHEN {safe_disc} IN ({labels_sql}) THEN {safe_disc} "
-            f"ELSE '{OTHER_GROUP}' END"
+            f"CASE WHEN {safe_disc} IN ({labels_sql}) THEN {safe_disc} ELSE '{OTHER_GROUP}' END"
         )
 
         # Columns worth conditioning (engine excludes pk/fk/json later too)
         targets = [
-            p for p in profiles.values()
+            p
+            for p in profiles.values()
             if p.column_name.upper() != disc_col.upper()
             and p.uniqueness is None
             and not is_json(p.data_type)
@@ -556,7 +598,8 @@ class SQLiteProfiler(BaseProfiler):
         ]
         if not targets:
             result.discriminator = DiscriminatorProfile(
-                column=disc_col, groups=groups,
+                column=disc_col,
+                groups=groups,
                 group_freqs=[counts[g] / total_rows for g in groups],
                 collapsed=collapsed,
                 source_distinct=disc_profile.distinct_count,
@@ -573,21 +616,20 @@ class SQLiteProfiler(BaseProfiler):
             layout.append((p, "non_null"))
             if p.true_rate is not None:
                 agg_parts.append(
-                    f"SUM(CASE WHEN {safe} IN (1, '1', 'true', 'TRUE', 'True') "
-                    f"THEN 1 ELSE 0 END)",
+                    f"SUM(CASE WHEN {safe} IN (1, '1', 'true', 'TRUE', 'True') THEN 1 ELSE 0 END)",
                 )
                 layout.append((p, "true"))
 
         grouped = self._execute(
             conn,
-            f'SELECT {bucket} AS grp, {", ".join(agg_parts)} '
-            f'FROM "{table}" GROUP BY grp',
+            f'SELECT {bucket} AS grp, {", ".join(agg_parts)} FROM "{table}" GROUP BY grp',
         )
         group_rows: dict[str, list] = {str(r[0]): list(r[1:]) for r in grouped}
 
         stats: dict[str, dict[str, GroupStats]] = {p.column_name: {} for p in targets}
         eligible_groups = [
-            g for g in groups
+            g
+            for g in groups
             if group_rows.get(g) and group_rows[g][0] >= _DISCRIMINATOR_MIN_GROUP_ROWS
         ]
         skipped = [g for g in groups if g not in eligible_groups]
@@ -618,16 +660,20 @@ class SQLiteProfiler(BaseProfiler):
                     gs.true_rate = info.get("true", 0) / g_non_null
                 elif p.quantiles and is_datetime(p.data_type):
                     gs.quantiles = self._collect_quantiles(
-                        conn, table,
-                        f'CAST(strftime(\'%s\', "{p.column_name}") AS REAL)',
+                        conn,
+                        table,
+                        f"CAST(strftime('%s', \"{p.column_name}\") AS REAL)",
                         non_null=g_non_null,
                         order_expr=f'"{p.column_name}"',
                         where=g_where,
                     )
                 elif p.quantiles:
                     gs.quantiles = self._collect_quantiles(
-                        conn, table, f'"{p.column_name}"',
-                        non_null=g_non_null, where=g_where,
+                        conn,
+                        table,
+                        f'"{p.column_name}"',
+                        non_null=g_non_null,
+                        where=g_where,
                     )
                 stats[p.column_name][g] = gs
 
@@ -639,14 +685,14 @@ class SQLiteProfiler(BaseProfiler):
             try:
                 rows = self._execute(
                     conn,
-                    f'SELECT grp, v, c FROM ('
-                    f'  SELECT {bucket} AS grp, CAST({safe} AS TEXT) AS v, '
-                    f'         COUNT(*) AS c, '
-                    f'         ROW_NUMBER() OVER (PARTITION BY {bucket} '
-                    f'           ORDER BY COUNT(*) DESC) AS rn '
+                    f"SELECT grp, v, c FROM ("
+                    f"  SELECT {bucket} AS grp, CAST({safe} AS TEXT) AS v, "
+                    f"         COUNT(*) AS c, "
+                    f"         ROW_NUMBER() OVER (PARTITION BY {bucket} "
+                    f"           ORDER BY COUNT(*) DESC) AS rn "
                     f'  FROM "{table}" WHERE {safe} IS NOT NULL '
-                    f'  GROUP BY grp, v'
-                    f') WHERE rn <= {_TOP_VALUES_LIMIT}',
+                    f"  GROUP BY grp, v"
+                    f") WHERE rn <= {_TOP_VALUES_LIMIT}",
                 )
             except ConnectorError:
                 continue
@@ -703,18 +749,17 @@ class SQLiteProfiler(BaseProfiler):
             return None
         order_expr = order_expr or value_expr
         targets = {
-            pct: max(1, min(non_null, round(pct * non_null) or 1))
-            for pct in PERCENTILE_GRID
+            pct: max(1, min(non_null, round(pct * non_null) or 1)) for pct in PERCENTILE_GRID
         }
         rn_list = ", ".join(str(rn) for rn in sorted(set(targets.values())))
         where_extra = f" AND {where}" if where else ""
         source = from_clause or f'"{table}"'
         sql = (
-            f'SELECT rn, v FROM ('
-            f'  SELECT {value_expr} AS v, '
-            f'         ROW_NUMBER() OVER (ORDER BY {order_expr}) AS rn '
-            f'  FROM {source} WHERE {order_expr} IS NOT NULL{where_extra}'
-            f') WHERE rn IN ({rn_list})'
+            f"SELECT rn, v FROM ("
+            f"  SELECT {value_expr} AS v, "
+            f"         ROW_NUMBER() OVER (ORDER BY {order_expr}) AS rn "
+            f"  FROM {source} WHERE {order_expr} IS NOT NULL{where_extra}"
+            f") WHERE rn IN ({rn_list})"
         )
         try:
             rows = self._execute(conn, sql)
@@ -736,7 +781,7 @@ class SQLiteProfiler(BaseProfiler):
         database: str,
         schema: str,
         specs: list[tuple[str, str, str, str, str]],
-        table_profiles: "dict[str, TableProfile] | None" = None,
+        table_profiles: dict[str, TableProfile] | None = None,
     ) -> list:
         """Child column stats bucketed by a PARENT attribute over the join.
 
@@ -751,7 +796,9 @@ class SQLiteProfiler(BaseProfiler):
         try:
             for spec in specs:
                 ccp = self._profile_one_conditioned_child(
-                    conn, spec, table_profiles,
+                    conn,
+                    spec,
+                    table_profiles,
                 )
                 if ccp is not None:
                     results.append(ccp)
@@ -763,12 +810,12 @@ class SQLiteProfiler(BaseProfiler):
         self,
         conn: sqlite3.Connection,
         spec: tuple[str, str, str, str, str],
-        table_profiles: "dict[str, TableProfile]",
+        table_profiles: dict[str, TableProfile],
     ):
         from app.connectors.snowflake.profiler import (
+            _DISCRIMINATOR_MIN_GROUP_ROWS,
             DISCRIMINATOR_MAX_GROUPS,
             OTHER_GROUP,
-            _DISCRIMINATOR_MIN_GROUP_ROWS,
             ConditionedChildProfile,
             DiscriminatorProfile,
             GroupStats,
@@ -793,30 +840,33 @@ class SQLiteProfiler(BaseProfiler):
         if child_total <= 0:
             return None
 
-        join = (
-            f'"{child_table}" c JOIN "{parent_table}" p '
-            f'ON c."{child_fk}" = p."{parent_key}"'
-        )
+        join = f'"{child_table}" c JOIN "{parent_table}" p ON c."{child_fk}" = p."{parent_key}"'
         safe_cond = f'CAST(p."{cond_col}" AS TEXT)'
 
         # Group discovery over the JOIN (freqs are child-row shares)
         try:
             rows = self._execute(
                 conn,
-                f'SELECT {safe_cond}, COUNT(*) FROM {join} '
+                f"SELECT {safe_cond}, COUNT(*) FROM {join} "
                 f'WHERE p."{cond_col}" IS NOT NULL '
-                f'GROUP BY 1 ORDER BY 2 DESC LIMIT {DISCRIMINATOR_MAX_GROUPS + 1}',
+                f"GROUP BY 1 ORDER BY 2 DESC LIMIT {DISCRIMINATOR_MAX_GROUPS + 1}",
             )
         except ConnectorError:
-            return _disabled_ccp(spec, (
-                f"{child_table}: conditioning group discovery failed for "
-                f"{parent_table}.{cond_col}; cross-table conditioning disabled."
-            ))
+            return _disabled_ccp(
+                spec,
+                (
+                    f"{child_table}: conditioning group discovery failed for "
+                    f"{parent_table}.{cond_col}; cross-table conditioning disabled."
+                ),
+            )
         if not rows:
-            return _disabled_ccp(spec, (
-                f"{child_table}: no joined rows for conditioning on "
-                f"{parent_table}.{cond_col}; cross-table conditioning disabled."
-            ))
+            return _disabled_ccp(
+                spec,
+                (
+                    f"{child_table}: no joined rows for conditioning on "
+                    f"{parent_table}.{cond_col}; cross-table conditioning disabled."
+                ),
+            )
 
         collapsed = len(rows) > DISCRIMINATOR_MAX_GROUPS
         named = rows[:DISCRIMINATOR_MAX_GROUPS]
@@ -832,16 +882,14 @@ class SQLiteProfiler(BaseProfiler):
                 f"back to the overall distribution as '{OTHER_GROUP}'.",
             )
 
-        labels_sql = ", ".join("'" + g.replace("'", "''") + "'" for g in groups
-                               if g != OTHER_GROUP)
+        labels_sql = ", ".join("'" + g.replace("'", "''") + "'" for g in groups if g != OTHER_GROUP)
         bucket = (
-            f"CASE WHEN {safe_cond} IN ({labels_sql}) THEN {safe_cond} "
-            f"ELSE '{OTHER_GROUP}' END"
+            f"CASE WHEN {safe_cond} IN ({labels_sql}) THEN {safe_cond} ELSE '{OTHER_GROUP}' END"
         )
 
         targets = [
-            p for p in (child_profile.get_column(c.column_name)
-                        for c in child_profile.columns)
+            p
+            for p in (child_profile.get_column(c.column_name) for c in child_profile.columns)
             if p is not None
             and p.column_name.upper() != child_fk.upper()
             and p.uniqueness is None
@@ -867,16 +915,15 @@ class SQLiteProfiler(BaseProfiler):
             try:
                 grouped = self._execute(
                     conn,
-                    f'SELECT {bucket} AS grp, {", ".join(agg_parts)} '
-                    f'FROM {join} GROUP BY grp',
+                    f"SELECT {bucket} AS grp, {', '.join(agg_parts)} FROM {join} GROUP BY grp",
                 )
             except ConnectorError:
                 grouped = []
             group_rows: dict[str, list] = {str(r[0]): list(r[1:]) for r in grouped}
             eligible = [
-                g for g in groups
-                if group_rows.get(g)
-                and group_rows[g][0] >= _DISCRIMINATOR_MIN_GROUP_ROWS
+                g
+                for g in groups
+                if group_rows.get(g) and group_rows[g][0] >= _DISCRIMINATOR_MIN_GROUP_ROWS
             ]
             skipped = [g for g in groups if g not in eligible]
             if skipped:
@@ -906,8 +953,9 @@ class SQLiteProfiler(BaseProfiler):
                         gs.true_rate = info.get("true", 0) / g_non_null
                     elif p.quantiles and is_datetime(p.data_type):
                         gs.quantiles = self._collect_quantiles(
-                            conn, child_table,
-                            f'CAST(strftime(\'%s\', c."{p.column_name}") AS REAL)',
+                            conn,
+                            child_table,
+                            f"CAST(strftime('%s', c.\"{p.column_name}\") AS REAL)",
                             non_null=g_non_null,
                             order_expr=f'c."{p.column_name}"',
                             where=g_where,
@@ -915,8 +963,11 @@ class SQLiteProfiler(BaseProfiler):
                         )
                     elif p.quantiles:
                         gs.quantiles = self._collect_quantiles(
-                            conn, child_table, f'c."{p.column_name}"',
-                            non_null=g_non_null, where=g_where,
+                            conn,
+                            child_table,
+                            f'c."{p.column_name}"',
+                            non_null=g_non_null,
+                            where=g_where,
                             from_clause=join,
                         )
                     stats[p.column_name][g] = gs
@@ -929,14 +980,14 @@ class SQLiteProfiler(BaseProfiler):
                 try:
                     rows = self._execute(
                         conn,
-                        f'SELECT grp, v, cnt FROM ('
-                        f'  SELECT {bucket} AS grp, CAST({safe} AS TEXT) AS v, '
-                        f'         COUNT(*) AS cnt, '
-                        f'         ROW_NUMBER() OVER (PARTITION BY {bucket} '
-                        f'           ORDER BY COUNT(*) DESC) AS rn '
-                        f'  FROM {join} WHERE {safe} IS NOT NULL '
-                        f'  GROUP BY grp, v'
-                        f') WHERE rn <= {_TOP_VALUES_LIMIT}',
+                        f"SELECT grp, v, cnt FROM ("
+                        f"  SELECT {bucket} AS grp, CAST({safe} AS TEXT) AS v, "
+                        f"         COUNT(*) AS cnt, "
+                        f"         ROW_NUMBER() OVER (PARTITION BY {bucket} "
+                        f"           ORDER BY COUNT(*) DESC) AS rn "
+                        f"  FROM {join} WHERE {safe} IS NOT NULL "
+                        f"  GROUP BY grp, v"
+                        f") WHERE rn <= {_TOP_VALUES_LIMIT}",
                     )
                 except ConnectorError:
                     continue
@@ -982,19 +1033,38 @@ class SQLiteProfiler(BaseProfiler):
         schema: str,
         rel_specs: list[tuple[str, str, str, str]],
     ) -> list[RelationshipProfile]:
+        """Profile profile relationships.
+
+        Args:
+            database: str.
+            schema: str.
+            rel_specs: list[tuple[str, str, str, str]].
+
+        Returns:
+            list[RelationshipProfile].
+        """
         results: list[RelationshipProfile] = []
         conn = self._get_connection()
         try:
             for parent_table, parent_col, child_table, child_col in rel_specs:
                 try:
-                    results.append(self._profile_one_relationship(
-                        conn, parent_table, parent_col, child_table, child_col,
-                    ))
+                    results.append(
+                        self._profile_one_relationship(
+                            conn,
+                            parent_table,
+                            parent_col,
+                            child_table,
+                            child_col,
+                        )
+                    )
                 except ConnectorError:
                     logger.warning(
                         "Fan-out profiling failed for %s.%s -> %s.%s; "
                         "engine will use uniform fan-out.",
-                        child_table, child_col, parent_table, parent_col,
+                        child_table,
+                        child_col,
+                        parent_table,
+                        parent_col,
                     )
             return results
         finally:
@@ -1011,12 +1081,12 @@ class SQLiteProfiler(BaseProfiler):
         safe_fk = f'"{child_col}"'
         grouped = (
             f'SELECT COUNT(*) AS c FROM "{child_table}" '
-            f'WHERE {safe_fk} IS NOT NULL GROUP BY {safe_fk}'
+            f"WHERE {safe_fk} IS NOT NULL GROUP BY {safe_fk}"
         )
 
         totals = self._execute(
             conn,
-            f'SELECT COUNT(*), SUM(CASE WHEN {safe_fk} IS NULL THEN 1 ELSE 0 END) '
+            f"SELECT COUNT(*), SUM(CASE WHEN {safe_fk} IS NULL THEN 1 ELSE 0 END) "
             f'FROM "{child_table}"',
         )[0]
         child_total = int(totals[0] or 0)
@@ -1024,7 +1094,7 @@ class SQLiteProfiler(BaseProfiler):
 
         agg = self._execute(
             conn,
-            f'SELECT COUNT(*), MIN(c), MAX(c), AVG(c) FROM ({grouped})',
+            f"SELECT COUNT(*), MIN(c), MAX(c), AVG(c) FROM ({grouped})",
         )[0]
         referenced_parents = int(agg[0] or 0)
 
@@ -1037,24 +1107,27 @@ class SQLiteProfiler(BaseProfiler):
             rn_list = ", ".join(str(rn) for rn in sorted(set(targets.values())))
             rows = self._execute(
                 conn,
-                f'SELECT rn, c FROM ('
-                f'  SELECT c, ROW_NUMBER() OVER (ORDER BY c) AS rn FROM ({grouped})'
-                f') WHERE rn IN ({rn_list})',
+                f"SELECT rn, c FROM ("
+                f"  SELECT c, ROW_NUMBER() OVER (ORDER BY c) AS rn FROM ({grouped})"
+                f") WHERE rn IN ({rn_list})",
             )
             by_rn = {int(r[0]): float(r[1]) for r in rows}
             if all(targets[pct] in by_rn for pct in PERCENTILE_GRID):
                 quantiles = [by_rn[targets[pct]] for pct in PERCENTILE_GRID]
 
-        parent_distinct = int(self._execute(
-            conn,
-            f'SELECT COUNT(DISTINCT "{parent_col}") FROM "{parent_table}"',
-        )[0][0] or 0)
+        parent_distinct = int(
+            self._execute(
+                conn,
+                f'SELECT COUNT(DISTINCT "{parent_col}") FROM "{parent_table}"',
+            )[0][0]
+            or 0
+        )
 
         fanout_counts: list[float] = []
         if 0 < referenced_parents <= FANOUT_EXACT_THRESHOLD:
             count_rows = self._execute(
                 conn,
-                f'SELECT c FROM ({grouped}) ORDER BY c',
+                f"SELECT c FROM ({grouped}) ORDER BY c",
             )
             fanout_counts = [float(r[0]) for r in count_rows]
 
@@ -1071,8 +1144,7 @@ class SQLiteProfiler(BaseProfiler):
             fanout_quantiles=quantiles,
             fanout_counts=fanout_counts,
             parents_with_children_ratio=(
-                min(referenced_parents / parent_distinct, 1.0)
-                if parent_distinct else 1.0
+                min(referenced_parents / parent_distinct, 1.0) if parent_distinct else 1.0
             ),
         )
 
@@ -1091,7 +1163,8 @@ class SQLiteProfiler(BaseProfiler):
         path (nested paths get random values at generation time)."""
         safe_col = f'"{json_col}"'
         candidates = [
-            fi for fi in fields
+            fi
+            for fi in fields
             if "." not in fi.key_path
             and fi.presence_rate >= _JSON_PATH_STATS_MIN_PRESENCE
             and ("number" in fi.type_mix or "string" in fi.type_mix)
@@ -1104,8 +1177,7 @@ class SQLiteProfiler(BaseProfiler):
                 try:
                     row = self._execute(
                         conn,
-                        f'SELECT AVG(LENGTH({extract})) FROM "{table}" '
-                        f'WHERE {extract} IS NOT NULL',
+                        f'SELECT AVG(LENGTH({extract})) FROM "{table}" WHERE {extract} IS NOT NULL',
                     )[0]
                     if row[0] is not None:
                         fi.avg_length = float(row[0])
@@ -1113,18 +1185,21 @@ class SQLiteProfiler(BaseProfiler):
                     continue
             if "number" in fi.type_mix and not fi.top_values:
                 try:
-                    cnt = int(self._execute(
-                        conn,
-                        f'SELECT COUNT(*) FROM "{table}" '
-                        f'WHERE typeof({extract}) IN (\'integer\', \'real\')',
-                    )[0][0] or 0)
+                    cnt = int(
+                        self._execute(
+                            conn,
+                            f'SELECT COUNT(*) FROM "{table}" '
+                            f"WHERE typeof({extract}) IN ('integer', 'real')",
+                        )[0][0]
+                        or 0
+                    )
                     qvals = self._collect_quantiles(
-                        conn, table,
-                        f'CAST({extract} AS REAL)',
+                        conn,
+                        table,
+                        f"CAST({extract} AS REAL)",
                         non_null=cnt,
                         order_expr=(
-                            f'CASE WHEN typeof({extract}) IN (\'integer\', \'real\') '
-                            f'THEN {extract} END'
+                            f"CASE WHEN typeof({extract}) IN ('integer', 'real') THEN {extract} END"
                         ),
                     )
                     if qvals:
@@ -1143,14 +1218,14 @@ class SQLiteProfiler(BaseProfiler):
         safe_col = f'"{json_col}"'
 
         discovery_sql = (
-            f'SELECT '
-            f'  jt.fullkey, jt.type, COUNT(*) AS occ, COUNT(DISTINCT jt.value) AS dist '
+            f"SELECT "
+            f"  jt.fullkey, jt.type, COUNT(*) AS occ, COUNT(DISTINCT jt.value) AS dist "
             f'FROM "{table}", json_tree({safe_col}) jt '
             f'WHERE jt.type NOT IN ("object", "array") '
-            f'  AND {safe_col} IS NOT NULL '
-            f'GROUP BY jt.fullkey, jt.type '
-            f'ORDER BY occ DESC '
-            f'LIMIT 200'
+            f"  AND {safe_col} IS NOT NULL "
+            f"GROUP BY jt.fullkey, jt.type "
+            f"ORDER BY occ DESC "
+            f"LIMIT 200"
         )
 
         try:
@@ -1163,12 +1238,18 @@ class SQLiteProfiler(BaseProfiler):
 
         if not rows:
             return JsonColumnSchema(
-                column_name=json_col, total_json_rows=total_json_rows, fields=[],
+                column_name=json_col,
+                total_json_rows=total_json_rows,
+                fields=[],
             )
 
         sqlite_type_map = {
-            "text": "string", "integer": "number", "real": "number",
-            "true": "boolean", "false": "boolean", "null": "string",
+            "text": "string",
+            "integer": "number",
+            "real": "number",
+            "true": "boolean",
+            "false": "boolean",
+            "null": "string",
         }
 
         path_info: dict[str, dict[str, Any]] = {}
@@ -1182,14 +1263,14 @@ class SQLiteProfiler(BaseProfiler):
                 existing = path_info[key_path]
                 existing["occ"] += int(occ)
                 existing["dist"] = max(existing["dist"], int(dist))
-                existing["type_counts"][vtype] = (
-                    existing["type_counts"].get(vtype, 0) + int(occ)
-                )
+                existing["type_counts"][vtype] = existing["type_counts"].get(vtype, 0) + int(occ)
                 if existing["vtype"] != vtype:
                     existing["vtype"] = "mixed"
             else:
                 path_info[key_path] = {
-                    "vtype": vtype, "occ": int(occ), "dist": int(dist),
+                    "vtype": vtype,
+                    "occ": int(occ),
+                    "dist": int(dist),
                     "type_counts": {vtype: int(occ)},
                 }
 
@@ -1211,23 +1292,27 @@ class SQLiteProfiler(BaseProfiler):
             # top-level paths only — nested values are random at generation
             if "." not in kp and info["dist"] <= _LOW_CARDINALITY_THRESHOLD:
                 top_values, top_freqs = self._fetch_top_json_values(
-                    conn, table, json_col, kp, info["occ"],
+                    conn,
+                    table,
+                    json_col,
+                    kp,
+                    info["occ"],
                 )
 
             occ = info["occ"]
-            type_mix = {
-                t: c / occ for t, c in info["type_counts"].items()
-            } if occ > 0 else {}
+            type_mix = {t: c / occ for t, c in info["type_counts"].items()} if occ > 0 else {}
 
-            fields.append(JsonFieldInfo(
-                key_path=kp,
-                value_type=info["vtype"],
-                presence_rate=info["presence_rate"],
-                distinct_count=info["dist"],
-                top_values=top_values,
-                top_freqs=top_freqs,
-                type_mix=type_mix,
-            ))
+            fields.append(
+                JsonFieldInfo(
+                    key_path=kp,
+                    value_type=info["vtype"],
+                    presence_rate=info["presence_rate"],
+                    distinct_count=info["dist"],
+                    top_values=top_values,
+                    top_freqs=top_freqs,
+                    type_mix=type_mix,
+                )
+            )
 
         self._collect_json_path_stats(conn, table, json_col, fields)
 
@@ -1256,7 +1341,7 @@ class SQLiteProfiler(BaseProfiler):
         )
         try:
             rows = conn.execute(sql).fetchall()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("Failed to fetch top values for %s.%s", json_col, key_path)
             return [], []
 

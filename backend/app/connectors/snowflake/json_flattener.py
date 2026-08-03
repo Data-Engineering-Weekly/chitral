@@ -11,6 +11,7 @@ Privacy guarantee: aggregate SQL only — GROUP BY key path with COUNT /
 COUNT DISTINCT. No individual JSON values leave Snowflake during
 profiling. Top-N values are aggregate frequencies.
 """
+
 from __future__ import annotations
 
 import logging
@@ -33,12 +34,14 @@ _LOW_CARDINALITY_THRESHOLD = 500
 # Data structures
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class JsonFieldInfo:
     """Profiled metadata for a single leaf key path inside a JSON column."""
+
     key_path: str
-    value_type: str         # "string" | "number" | "boolean" | "mixed"
-    presence_rate: float    # fraction of non-null JSON rows containing this key
+    value_type: str  # "string" | "number" | "boolean" | "mixed"
+    presence_rate: float  # fraction of non-null JSON rows containing this key
     distinct_count: int
     top_values: list[str] = field(default_factory=list)
     top_freqs: list[float] = field(default_factory=list)
@@ -51,12 +54,13 @@ class JsonFieldInfo:
 
     # Per-path value distributions (when cheap to collect)
     numeric_quantiles: list[float] | None = None  # number-typed occurrences
-    avg_length: float | None = None               # string-typed occurrences
+    avg_length: float | None = None  # string-typed occurrences
 
 
 @dataclass
 class JsonColumnSchema:
     """Discovered schema for a single JSON column."""
+
     column_name: str
     total_json_rows: int
     fields: list[JsonFieldInfo]
@@ -88,6 +92,7 @@ def _depth(key_path: str) -> int:
 # ---------------------------------------------------------------------------
 # Schema discovery (aggregate SQL — no row data extracted)
 # ---------------------------------------------------------------------------
+
 
 def discover_json_schema(
     conn: Any,
@@ -129,7 +134,7 @@ def discover_json_schema(
         GROUP BY f.path, TYPEOF(f.value)
         ORDER BY occurrence_count DESC
         LIMIT %(max_key_paths)s
-    """  # noqa: S608
+    """
 
     try:
         cursor = conn.cursor()
@@ -160,9 +165,7 @@ def discover_json_schema(
             existing = path_info[key_path]
             existing["occurrence_count"] += int(occ_count)
             existing["distinct_count"] = max(existing["distinct_count"], int(dist_count))
-            existing["type_counts"][vtype] = (
-                existing["type_counts"].get(vtype, 0) + int(occ_count)
-            )
+            existing["type_counts"][vtype] = existing["type_counts"].get(vtype, 0) + int(occ_count)
             if existing["value_type"] != vtype:
                 existing["value_type"] = "mixed"
         else:
@@ -194,23 +197,27 @@ def discover_json_schema(
 
         if _depth(kp) == 1 and info["distinct_count"] <= _LOW_CARDINALITY_THRESHOLD:
             top_values, top_freqs = _fetch_top_values(
-                conn, fqn, json_col, kp, info["occurrence_count"],
+                conn,
+                fqn,
+                json_col,
+                kp,
+                info["occurrence_count"],
             )
 
         occ = info["occurrence_count"]
-        type_mix = {
-            t: c / occ for t, c in info["type_counts"].items()
-        } if occ > 0 else {}
+        type_mix = {t: c / occ for t, c in info["type_counts"].items()} if occ > 0 else {}
 
-        fields.append(JsonFieldInfo(
-            key_path=kp,
-            value_type=info["value_type"],
-            presence_rate=info["presence_rate"],
-            distinct_count=info["distinct_count"],
-            top_values=top_values,
-            top_freqs=top_freqs,
-            type_mix=type_mix,
-        ))
+        fields.append(
+            JsonFieldInfo(
+                key_path=kp,
+                value_type=info["value_type"],
+                presence_rate=info["presence_rate"],
+                distinct_count=info["distinct_count"],
+                top_values=top_values,
+                top_freqs=top_freqs,
+                type_mix=type_mix,
+            )
+        )
 
     # Step 5: per-path value distributions for the structural generator
     _collect_path_value_stats(conn, fqn, json_col, fields)
@@ -241,7 +248,8 @@ def _collect_path_value_stats(
     without the extra stats."""
     safe_col = f'"{json_col}"'
     candidates = [
-        fi for fi in fields
+        fi
+        for fi in fields
         if _depth(fi.key_path) == 1
         and fi.presence_rate >= _PATH_STATS_MIN_PRESENCE
         and ("number" in fi.type_mix or "string" in fi.type_mix)
@@ -267,17 +275,17 @@ def _collect_path_value_stats(
 
     try:
         cursor = conn.cursor()
-        cursor.execute(f"SELECT {', '.join(parts)} FROM {fqn}")  # noqa: S608
+        cursor.execute(f"SELECT {', '.join(parts)} FROM {fqn}")
         row = cursor.fetchall()[0]
 
         for fi, kind, offset in layout:
             if kind == "number":
-                qvals = row[offset: offset + len(_PATH_STATS_GRID)]
+                qvals = row[offset : offset + len(_PATH_STATS_GRID)]
                 if all(q is not None for q in qvals):
                     fi.numeric_quantiles = [float(q) for q in qvals]
             elif row[offset] is not None:
                 fi.avg_length = float(row[offset])
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("Per-path JSON value stats failed for %s; continuing.", json_col)
 
 
@@ -296,12 +304,12 @@ def _fetch_top_values(
         GROUP BY val
         ORDER BY freq DESC
         LIMIT {_TOP_VALUES_LIMIT}
-    """  # noqa: S608
+    """
     try:
         cursor = conn.cursor()
         cursor.execute(sql)
         rows = cursor.fetchall()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("Failed to fetch top values for %s.%s", json_col, key_path)
         return [], []
 

@@ -4,11 +4,10 @@ Secrecy contract: DataSourceResponse never carries the raw config —
 config_summary is the only connection detail exposed, and it excludes
 passwords by construction.
 
-Persistence note: the server *does* store full credentials (including
-passwords) in plaintext in the local app DB for saved sources. That is
-intentional for a local single-user tool; see the root README security
-section. Encrypt-at-rest is not implemented yet.
+Persistence: credential blobs are Fernet-encrypted at rest (see
+``app.core.secrets``). Legacy plaintext rows remain readable.
 """
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -18,6 +17,8 @@ from pydantic import BaseModel, Field, model_validator
 
 
 class DataSourceCreate(BaseModel):
+    """Data Source Create. Extends BaseModel."""
+
     name: str = Field(..., min_length=1, max_length=100)
     connector_type: Literal["snowflake", "sqlite", "postgres", "mysql", "mongodb"]
     config: dict
@@ -53,6 +54,8 @@ class DataSourceCreate(BaseModel):
 
 
 class DataSourceResponse(BaseModel):
+    """Data Source Response. Extends BaseModel."""
+
     id: str
     name: str
     connector_type: str
@@ -64,12 +67,16 @@ class DataSourceResponse(BaseModel):
 
 
 class DataSourceTestResponse(BaseModel):
+    """Data Source Test Response. Extends BaseModel."""
+
     success: bool
     message: str
-    databases: list[str] | None = None   # snowflake
-    tables: list[str] | None = None      # sqlite
+    databases: list[str] | None = None  # snowflake
+    tables: list[str] | None = None  # sqlite
 
 
 class DataSourceImportRequest(BaseModel):
+    """Data Source Import Request. Extends BaseModel."""
+
     tables: list[str] = Field(..., min_length=1)
     infer_relationships: bool = True

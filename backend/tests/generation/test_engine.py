@@ -1,15 +1,16 @@
 """End-to-end ProfileSynthesizer tests: determinism, FK integrity,
 constraint co-match, quality scoring."""
+
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from app.connectors.snowflake.profiler import TableProfile
 from app.generation.engine import ProfileSynthesizer
 
 from .conftest import FakeDataset, FakeField, FakeRelationship, make_column
-from app.connectors.snowflake.profiler import TableProfile
 
 
 def _build(users_orders, seed=42, row_targets=None, scale=1.0):
@@ -27,7 +28,6 @@ def _build(users_orders, seed=42, row_targets=None, scale=1.0):
 
 
 class TestGeneration:
-
     def test_row_counts_match_profile(self, users_orders):
         result = _build(users_orders)
         assert len(result.tables["users"]) == 2_000
@@ -77,7 +77,6 @@ class TestGeneration:
 
 
 class TestDeterminism:
-
     def test_same_seed_identical_output(self, users_orders):
         r1 = _build(users_orders, seed=7)
         r2 = _build(users_orders, seed=7)
@@ -93,6 +92,7 @@ class TestDeterminism:
         """Same seed, different batch size → identical rows (stream isolation
         is per-batch-index, and batch boundaries align at multiples)."""
         import app.generation.engine as engine_mod
+
         r1 = _build(users_orders, seed=9)
         # 100k batch (single batch for 10k rows) vs forced multi-batch
         monkeypatch.setattr(engine_mod, "BATCH_SIZE", 2_500)
@@ -105,53 +105,94 @@ class TestDeterminism:
 
 
 class TestConstraintPairs:
-
     def test_constraint_column_co_match(self):
         """role='constraint' pairs copy the parent's value to the child row."""
         n_sites, n_events = 50, 5_000
         site_cols = [
-            make_column("site_id", "INTEGER", n_sites, distinct_count=n_sites,
-                        min_value=1.0, max_value=50.0, is_integer=True),
-            make_column("region", "VARCHAR", n_sites, distinct_count=4,
-                        top_categories=["us-east", "us-west", "eu", "apac"],
-                        top_category_freqs=[0.4, 0.3, 0.2, 0.1]),
+            make_column(
+                "site_id",
+                "INTEGER",
+                n_sites,
+                distinct_count=n_sites,
+                min_value=1.0,
+                max_value=50.0,
+                is_integer=True,
+            ),
+            make_column(
+                "region",
+                "VARCHAR",
+                n_sites,
+                distinct_count=4,
+                top_categories=["us-east", "us-west", "eu", "apac"],
+                top_category_freqs=[0.4, 0.3, 0.2, 0.1],
+            ),
         ]
         event_cols = [
-            make_column("event_id", "INTEGER", n_events, distinct_count=n_events,
-                        min_value=1.0, max_value=5000.0, is_integer=True),
-            make_column("site_id", "INTEGER", n_events, distinct_count=50,
-                        min_value=1.0, max_value=50.0, is_integer=True),
-            make_column("region", "VARCHAR", n_events, distinct_count=4,
-                        top_categories=["us-east", "us-west", "eu", "apac"],
-                        top_category_freqs=[0.25, 0.25, 0.25, 0.25]),
+            make_column(
+                "event_id",
+                "INTEGER",
+                n_events,
+                distinct_count=n_events,
+                min_value=1.0,
+                max_value=5000.0,
+                is_integer=True,
+            ),
+            make_column(
+                "site_id",
+                "INTEGER",
+                n_events,
+                distinct_count=50,
+                min_value=1.0,
+                max_value=50.0,
+                is_integer=True,
+            ),
+            make_column(
+                "region",
+                "VARCHAR",
+                n_events,
+                distinct_count=4,
+                top_categories=["us-east", "us-west", "eu", "apac"],
+                top_category_freqs=[0.25, 0.25, 0.25, 0.25],
+            ),
         ]
         datasets = [
-            FakeDataset("ds-sites", "sites", [
-                FakeField("site_id", "INTEGER", is_primary_key=True),
-                FakeField("region", "VARCHAR"),
-            ]),
-            FakeDataset("ds-events", "events", [
-                FakeField("event_id", "INTEGER", is_primary_key=True),
-                FakeField("site_id", "INTEGER"),
-                FakeField("region", "VARCHAR"),
-            ]),
+            FakeDataset(
+                "ds-sites",
+                "sites",
+                [
+                    FakeField("site_id", "INTEGER", is_primary_key=True),
+                    FakeField("region", "VARCHAR"),
+                ],
+            ),
+            FakeDataset(
+                "ds-events",
+                "events",
+                [
+                    FakeField("event_id", "INTEGER", is_primary_key=True),
+                    FakeField("site_id", "INTEGER"),
+                    FakeField("region", "VARCHAR"),
+                ],
+            ),
         ]
-        relationships = [FakeRelationship(
-            "ds-sites", "ds-events",
-            column_pairs=[
-                {"source_column": "site_id", "target_column": "site_id",
-                 "role": "join_key"},
-                {"source_column": "region", "target_column": "region",
-                 "role": "constraint"},
-            ],
-        )]
+        relationships = [
+            FakeRelationship(
+                "ds-sites",
+                "ds-events",
+                column_pairs=[
+                    {"source_column": "site_id", "target_column": "site_id", "role": "join_key"},
+                    {"source_column": "region", "target_column": "region", "role": "constraint"},
+                ],
+            )
+        ]
         profiles = [
             TableProfile("sites", "S", "D", n_sites, site_cols),
             TableProfile("events", "S", "D", n_events, event_cols),
         ]
         synth = ProfileSynthesizer(
-            datasets=datasets, relationships=relationships,
-            profiles=profiles, seed=3,
+            datasets=datasets,
+            relationships=relationships,
+            profiles=profiles,
+            seed=3,
         )
         synth.train([])
         result = synth.generate()
@@ -163,14 +204,14 @@ class TestConstraintPairs:
 
 
 class TestQualityDetectsSkew:
-
     def test_bad_engine_scores_low(self, users_orders):
         """Sanity: feed quality.evaluate a deliberately wrong collector."""
-        import numpy as np
         from app.generation import quality
 
         profile = make_column(
-            "amount", "FLOAT", quantiles=[float(x) for x in range(0, 2100, 100)],
+            "amount",
+            "FLOAT",
+            quantiles=[float(x) for x in range(0, 2100, 100)],
         )
         collector = quality.StatsCollector("t.amount")
         collector.observe(np.full(10_000, 1e7), None)  # way outside profile

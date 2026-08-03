@@ -6,6 +6,7 @@ input. Credentials are stored in the app database (internal-tool posture)
 and are used SERVER-SIDE ONLY — no endpoint ever returns the raw config or
 any password.
 """
+
 from __future__ import annotations
 
 import logging
@@ -58,6 +59,7 @@ router = APIRouter(prefix="/datasources", tags=["datasources"])
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _to_response(source) -> DataSourceResponse:
     return DataSourceResponse(
         id=source.id,
@@ -75,7 +77,8 @@ def _get_source_or_404(db: Session, datasource_id: str):
     source = crud.get_datasource(db, datasource_id)
     if source is None:
         raise HTTPException(
-            status_code=404, detail=f"Data source '{datasource_id}' not found.",
+            status_code=404,
+            detail=f"Data source '{datasource_id}' not found.",
         )
     return source
 
@@ -89,27 +92,48 @@ def build_credentials(
     | MySQLCredentials
     | MongoDBCredentials
 ):
-    """Rebuild typed credentials from a stored source config (server-side)."""
+    """Rebuild typed credentials from a stored source config (server-side).
+
+    Decrypts Fernet-wrapped configs; legacy plaintext rows pass through.
+    Never used for API list/get responses.
+    """
+    from app.core.secrets import decrypt_config
+
+    try:
+        cfg = decrypt_config(source.config or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
     if source.connector_type == "sqlite":
-        return SQLiteCredentials(**source.config)
+        return SQLiteCredentials(**cfg)
     if source.connector_type == "postgres":
-        return PostgresCredentials(**source.config)
+        return PostgresCredentials(**cfg)
     if source.connector_type == "mysql":
-        return MySQLCredentials(**source.config)
+        return MySQLCredentials(**cfg)
     if source.connector_type == "mongodb":
-        return MongoDBCredentials(**source.config)
-    return SnowflakeCredentials(**source.config)
+        return MongoDBCredentials(**cfg)
+    return SnowflakeCredentials(**cfg)
 
 
 # ---------------------------------------------------------------------------
 # CRUD
 # ---------------------------------------------------------------------------
 
+
 @router.post("", response_model=DataSourceResponse, status_code=201)
 async def create_datasource(
     body: DataSourceCreate,
     db: Session = Depends(get_db),
 ) -> DataSourceResponse:
+    """Create create datasource.
+
+    Args:
+        body: DataSourceCreate.
+        db: Session.
+
+    Returns:
+        DataSourceResponse.
+    """
     source = crud.create_datasource(db, body)
     if source is None:
         raise HTTPException(
@@ -121,6 +145,14 @@ async def create_datasource(
 
 @router.get("", response_model=list[DataSourceResponse])
 async def list_datasources(db: Session = Depends(get_db)) -> list[DataSourceResponse]:
+    """List list datasources.
+
+    Args:
+        db: Session.
+
+    Returns:
+        list[DataSourceResponse].
+    """
     return [_to_response(s) for s in crud.get_datasources(db)]
 
 
@@ -129,9 +161,19 @@ async def delete_datasource(
     datasource_id: str,
     db: Session = Depends(get_db),
 ) -> SuccessResponse:
+    """Delete delete datasource.
+
+    Args:
+        datasource_id: str.
+        db: Session.
+
+    Returns:
+        SuccessResponse.
+    """
     if not crud.delete_datasource(db, datasource_id):
         raise HTTPException(
-            status_code=404, detail=f"Data source '{datasource_id}' not found.",
+            status_code=404,
+            detail=f"Data source '{datasource_id}' not found.",
         )
     return SuccessResponse(message="Data source deleted.")
 
@@ -139,6 +181,7 @@ async def delete_datasource(
 # ---------------------------------------------------------------------------
 # Connection operations (server-side credentials)
 # ---------------------------------------------------------------------------
+
 
 @router.post("/{datasource_id}/test", response_model=DataSourceTestResponse)
 async def test_datasource(
@@ -155,42 +198,48 @@ async def test_datasource(
             connector.test_connection()
             tables = connector.list_tables(source.database, source.schema_name)
             return DataSourceTestResponse(
-                success=True, message="Connected successfully",
+                success=True,
+                message="Connected successfully",
                 tables=[t.name for t in tables],
             )
         if source.connector_type == "postgres":
             connector = PostgresConnector(_make_postgres_config(creds))
             connector.test_connection()
             return DataSourceTestResponse(
-                success=True, message="Connected successfully",
+                success=True,
+                message="Connected successfully",
                 databases=connector.list_databases(),
             )
         if source.connector_type == "mysql":
             connector = MySQLConnector(_make_mysql_config(creds))
             connector.test_connection()
             return DataSourceTestResponse(
-                success=True, message="Connected successfully",
+                success=True,
+                message="Connected successfully",
                 databases=connector.list_databases(),
             )
         if source.connector_type == "mongodb":
             connector = MongoDBConnector(_make_mongodb_config(creds))
             connector.test_connection()
             return DataSourceTestResponse(
-                success=True, message="Connected successfully",
+                success=True,
+                message="Connected successfully",
                 databases=connector.list_databases(),
             )
         connector = SnowflakeConnector(_make_config(creds))
         connector.test_connection()
         return DataSourceTestResponse(
-            success=True, message="Connected successfully",
+            success=True,
+            message="Connected successfully",
             databases=connector.list_databases(),
         )
     except ConnectorError as exc:
         return DataSourceTestResponse(success=False, message=exc.user_message)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.error("Unexpected error testing data source: %s", exc, exc_info=True)
         return DataSourceTestResponse(
-            success=False, message="An unexpected error occurred.",
+            success=False,
+            message="An unexpected error occurred.",
         )
 
 
@@ -223,8 +272,11 @@ async def introspect_datasource(
         raise HTTPException(status_code=400, detail=exc.user_message) from exc
     return [
         TableInfoSchema(
-            name=t.name, schema_name=t.schema, database=t.database,
-            row_count=t.row_count, comment=t.comment,
+            name=t.name,
+            schema_name=t.schema,
+            database=t.database,
+            row_count=t.row_count,
+            comment=t.comment,
         )
         for t in tables
     ]
@@ -241,35 +293,55 @@ async def import_from_datasource(
     creds = build_credentials(source)
     if source.connector_type == "sqlite":
         return run_sqlite_import(
-            db, _make_sqlite_config(creds), body.tables,
-            source.database, source.schema_name,
+            db,
+            _make_sqlite_config(creds),
+            body.tables,
+            source.database,
+            source.schema_name,
+            datasource_id=source.id,
         )
     if source.connector_type == "postgres":
         return run_postgres_import(
-            db, _make_postgres_config(creds), body.tables,
-            source.database, source.schema_name,
+            db,
+            _make_postgres_config(creds),
+            body.tables,
+            source.database,
+            source.schema_name,
             body.infer_relationships,
+            datasource_id=source.id,
         )
     if source.connector_type == "mysql":
         return run_mysql_import(
-            db, _make_mysql_config(creds), body.tables,
-            source.database, source.schema_name or source.database,
+            db,
+            _make_mysql_config(creds),
+            body.tables,
+            source.database,
+            source.schema_name or source.database,
             body.infer_relationships,
+            datasource_id=source.id,
         )
     if source.connector_type == "mongodb":
         return run_mongodb_import(
-            db, _make_mongodb_config(creds), body.tables,
-            source.database, resolve_mongodb_schema(source.schema_name),
+            db,
+            _make_mongodb_config(creds),
+            body.tables,
+            source.database,
+            resolve_mongodb_schema(source.schema_name),
             body.infer_relationships,
+            datasource_id=source.id,
         )
     return run_snowflake_import(
-        db, _make_config(creds),
-        [TableSelector(
-            database=source.database,
-            schema_name=source.schema_name,
-            tables=body.tables,
-        )],
+        db,
+        _make_config(creds),
+        [
+            TableSelector(
+                database=source.database,
+                schema_name=source.schema_name,
+                tables=body.tables,
+            )
+        ],
         body.infer_relationships,
         min_confidence=0.1,
         lookback_days=30,
+        datasource_id=source.id,
     )

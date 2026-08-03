@@ -7,6 +7,7 @@ Samples are held in-memory for the duration of the synthesis job and
 discarded immediately after few-shot capture. No row data is ever
 persisted to disk or the database.
 """
+
 from __future__ import annotations
 
 import json as _json
@@ -24,11 +25,12 @@ if TYPE_CHECKING:
 @dataclass
 class TableSample:
     """In-memory row sample for a single table. Never persisted."""
+
     table_name: str
     schema_name: str
     database: str
-    data: pd.DataFrame   # real rows — in-memory only
-    json_schemas: dict[str, "JsonColumnSchema"] = field(default_factory=dict)
+    data: pd.DataFrame  # real rows — in-memory only
+    json_schemas: dict[str, JsonColumnSchema] = field(default_factory=dict)
     json_samples: dict[str, list[dict]] = field(default_factory=dict)
 
 
@@ -76,7 +78,7 @@ class SnowflakeSampler:
         table: str,
         max_rows: int = 10_000,
         estimated_row_count: int | None = None,
-        json_schemas: dict[str, "JsonColumnSchema"] | None = None,
+        json_schemas: dict[str, JsonColumnSchema] | None = None,
     ) -> TableSample:
         """
         Fetch up to max_rows rows from the given table.
@@ -100,19 +102,18 @@ class SnowflakeSampler:
             # ---- Try TABLESAMPLE when we have an estimated count ----
             if estimated_row_count and estimated_row_count > max_rows:
                 pct = min((max_rows / estimated_row_count) * 100 * 1.2, 100.0)  # 20% buffer
-                ts_sql = f"SELECT * FROM {fqn} TABLESAMPLE SYSTEM ({pct:.4f}) LIMIT %(limit)s"  # noqa: S608
+                ts_sql = f"SELECT * FROM {fqn} TABLESAMPLE SYSTEM ({pct:.4f}) LIMIT %(limit)s"
                 try:
                     df = self._execute_df(conn, ts_sql, {"limit": max_rows})
                 except ConnectorError:
                     df = None  # TABLESAMPLE failed; fall through to ORDER BY RANDOM()
 
             # ---- Fall back to ORDER BY RANDOM() ----
-            need_fallback = (
-                df is None
-                or len(df) < int(max_rows * self._TABLESAMPLE_FALLBACK_THRESHOLD)
+            need_fallback = df is None or len(df) < int(
+                max_rows * self._TABLESAMPLE_FALLBACK_THRESHOLD
             )
             if need_fallback:
-                rand_sql = f"SELECT * FROM {fqn} ORDER BY RANDOM() LIMIT %(limit)s"  # noqa: S608
+                rand_sql = f"SELECT * FROM {fqn} ORDER BY RANDOM() LIMIT %(limit)s"
                 df = self._execute_df(conn, rand_sql, {"limit": max_rows})
 
             if df is None or df.empty:
@@ -123,7 +124,7 @@ class SnowflakeSampler:
                 )
 
             # Preserve raw JSON samples for LLM few-shot prompting
-            applied_schemas: dict[str, "JsonColumnSchema"] = {}
+            applied_schemas: dict[str, JsonColumnSchema] = {}
             raw_json_samples: dict[str, list[dict]] = {}
             if json_schemas:
                 for col_name, js in json_schemas.items():
@@ -149,7 +150,7 @@ class SnowflakeSampler:
         table_names: list[str],
         max_rows: int = 10_000,
         row_counts: dict[str, int] | None = None,
-        json_schemas_map: dict[str, dict[str, "JsonColumnSchema"]] | None = None,
+        json_schemas_map: dict[str, dict[str, JsonColumnSchema]] | None = None,
     ) -> list[TableSample]:
         """
         Sample listed tables concurrently (up to 4 at a time).
@@ -165,7 +166,9 @@ class SnowflakeSampler:
         if len(table_names) <= 1:
             return [
                 self.sample_table(
-                    database=database, schema=schema, table=table,
+                    database=database,
+                    schema=schema,
+                    table=table,
                     max_rows=max_rows,
                     estimated_row_count=row_counts.get(table),
                     json_schemas=json_schemas_map.get(table),
@@ -180,7 +183,9 @@ class SnowflakeSampler:
             future_to_table = {
                 pool.submit(
                     self.sample_table,
-                    database=database, schema=schema, table=table,
+                    database=database,
+                    schema=schema,
+                    table=table,
                     max_rows=max_rows,
                     estimated_row_count=row_counts.get(table),
                     json_schemas=json_schemas_map.get(table),
@@ -196,7 +201,9 @@ class SnowflakeSampler:
 
 
 def _extract_json_samples(
-    df: pd.DataFrame, col_name: str, max_samples: int = 5,
+    df: pd.DataFrame,
+    col_name: str,
+    max_samples: int = 5,
 ) -> list[dict]:
     """Extract a few raw JSON dicts from a column before flattening."""
     samples: list[dict] = []

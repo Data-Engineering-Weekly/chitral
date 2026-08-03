@@ -1,4 +1,5 @@
 """Tests for PostgresRelationshipInferrer (FK metadata from information_schema)."""
+
 from __future__ import annotations
 
 import os
@@ -71,7 +72,6 @@ def seeded_fk_schema(postgres_config: PostgresConfig):
 
 
 class TestPostgresInferrerUnit:
-
     def test_fetch_query_logs_returns_empty(self):
         inferrer = PostgresRelationshipInferrer(
             PostgresConfig(
@@ -103,14 +103,19 @@ class TestPostgresInferrerUnit:
                 database="db",
             ),
         )
-        assert inferrer.infer_relationships(
-            "db", "public", ["users"], min_confidence=1.1,
-        ) == []
+        assert (
+            inferrer.infer_relationships(
+                "db",
+                "public",
+                ["users"],
+                min_confidence=1.1,
+            )
+            == []
+        )
 
 
 @pytest.mark.integration
 class TestPostgresInferrerIntegration:
-
     def test_discovers_users_orders_fk(self, seeded_fk_schema: PostgresConfig):
         inferrer = PostgresRelationshipInferrer(seeded_fk_schema)
         rels = inferrer.infer_relationships(
@@ -130,7 +135,8 @@ class TestPostgresInferrerIntegration:
         )
 
     def test_parent_not_in_import_list_excluded(
-        self, seeded_fk_schema: PostgresConfig,
+        self,
+        seeded_fk_schema: PostgresConfig,
     ):
         inferrer = PostgresRelationshipInferrer(seeded_fk_schema)
         rels = inferrer.infer_relationships(
@@ -141,7 +147,8 @@ class TestPostgresInferrerIntegration:
         assert rels == []
 
     def test_unrelated_table_not_in_results(
-        self, seeded_fk_schema: PostgresConfig,
+        self,
+        seeded_fk_schema: PostgresConfig,
     ):
         inferrer = PostgresRelationshipInferrer(seeded_fk_schema)
         rels = inferrer.infer_relationships(
@@ -153,7 +160,8 @@ class TestPostgresInferrerIntegration:
         assert rels[0].target_table == "orders"
 
     def test_table_name_case_insensitive(
-        self, seeded_fk_schema: PostgresConfig,
+        self,
+        seeded_fk_schema: PostgresConfig,
     ):
         inferrer = PostgresRelationshipInferrer(seeded_fk_schema)
         rels = inferrer.infer_relationships(
@@ -179,7 +187,6 @@ class TestPostgresInferrerIntegration:
 
 @pytest.mark.integration
 class TestPostgresCompositeFk:
-
     @pytest.fixture()
     def composite_schema(self, postgres_config: PostgresConfig):
         conn = postgres_config.connect()
@@ -212,7 +219,8 @@ class TestPostgresCompositeFk:
             conn.close()
 
     def test_composite_fk_emits_one_edge_per_column_pair(
-        self, composite_schema: PostgresConfig,
+        self,
+        composite_schema: PostgresConfig,
     ):
         inferrer = PostgresRelationshipInferrer(composite_schema)
         rels = inferrer.infer_relationships(
@@ -221,9 +229,7 @@ class TestPostgresCompositeFk:
             ["order_lines", "line_items"],
         )
         assert len(rels) == 2
-        pairs = {
-            (r.source_column, r.target_column) for r in rels
-        }
+        pairs = {(r.source_column, r.target_column) for r in rels}
         assert pairs == {("order_id", "order_id"), ("line_no", "line_no")}
         for rel in rels:
             assert rel.source_table == "order_lines"

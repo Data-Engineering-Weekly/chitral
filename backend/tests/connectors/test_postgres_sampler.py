@@ -1,4 +1,5 @@
 """Integration tests for PostgresSampler against a live PostgreSQL database."""
+
 from __future__ import annotations
 
 import json
@@ -100,10 +101,12 @@ def json_sample_db(postgres_config: PostgresConfig):
                 )
             """)
             for i in range(20):
-                payload = json.dumps({
-                    "event_type": ["click", "view", "purchase"][i % 3],
-                    "amount": round(10.0 + i * 0.5, 2),
-                })
+                payload = json.dumps(
+                    {
+                        "event_type": ["click", "view", "purchase"][i % 3],
+                        "amount": round(10.0 + i * 0.5, 2),
+                    }
+                )
                 cur.execute("INSERT INTO events (data) VALUES (%s::jsonb)", (payload,))
         yield postgres_config
     finally:
@@ -114,11 +117,12 @@ def json_sample_db(postgres_config: PostgresConfig):
 
 @pytest.mark.integration
 class TestPostgresSamplerIntegration:
-
     def test_sample_single_table(self, seeded_sample_db: PostgresConfig):
         sampler = PostgresSampler(seeded_sample_db)
         sample = sampler.sample_table(
-            seeded_sample_db.database, "public", "customers",
+            seeded_sample_db.database,
+            "public",
+            "customers",
         )
         assert sample.table_name == "customers"
         assert sample.schema_name == "public"
@@ -128,14 +132,19 @@ class TestPostgresSamplerIntegration:
     def test_sample_respects_max_rows(self, seeded_sample_db: PostgresConfig):
         sampler = PostgresSampler(seeded_sample_db)
         sample = sampler.sample_table(
-            seeded_sample_db.database, "public", "orders", max_rows=3,
+            seeded_sample_db.database,
+            "public",
+            "orders",
+            max_rows=3,
         )
         assert len(sample.data) == 3
 
     def test_sample_multiple_tables(self, seeded_sample_db: PostgresConfig):
         sampler = PostgresSampler(seeded_sample_db)
         samples = sampler.sample_tables(
-            seeded_sample_db.database, "public", ["customers", "orders"],
+            seeded_sample_db.database,
+            "public",
+            ["customers", "orders"],
         )
         assert len(samples) == 2
         assert samples[0].table_name == "customers"
@@ -157,7 +166,9 @@ class TestPostgresSamplerIntegration:
         try:
             with pytest.raises(ConnectorError, match="no rows"):
                 sampler.sample_table(
-                    postgres_config.database, "public", "empty_table",
+                    postgres_config.database,
+                    "public",
+                    "empty_table",
                 )
         finally:
             conn = postgres_config.connect()
@@ -187,7 +198,9 @@ class TestPostgresSamplerIntegration:
         )
         sampler = PostgresSampler(json_sample_db)
         sample = sampler.sample_table(
-            json_sample_db.database, "public", "events",
+            json_sample_db.database,
+            "public",
+            "events",
             json_schemas={"data": schema},
         )
         assert "data" in sample.data.columns

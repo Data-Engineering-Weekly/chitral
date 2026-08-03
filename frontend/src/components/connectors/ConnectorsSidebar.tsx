@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, X, Database } from 'lucide-react';
+import { CheckCircle2, Loader2, X, Database } from 'lucide-react';
 import { SnowflakeForm } from './SnowflakeForm';
 import { SQLiteForm } from './SQLiteForm';
 import { PostgresForm } from './PostgresForm';
@@ -318,6 +318,23 @@ export function ConnectorsSidebar({ isOpen, onClose, onImportSuccess }: Connecto
                 <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
                     {step === 'connect' && (
                         <>
+                            {dataSources.isLoading && (
+                                <p
+                                    className="flex items-center gap-2 text-xs text-zinc-500"
+                                    data-testid="saved-sources-loading"
+                                >
+                                    <Loader2 size={12} className="animate-spin shrink-0" />
+                                    Loading saved sources…
+                                </p>
+                            )}
+                            {dataSources.error && !dataSources.isLoading && (
+                                <p
+                                    className="text-xs text-red-400"
+                                    data-testid="saved-sources-error"
+                                >
+                                    Couldn&apos;t load saved sources: {dataSources.error}
+                                </p>
+                            )}
                             <SavedSourcesList
                                 sources={dataSources.sources}
                                 onUse={handleUseSource}

@@ -1,4 +1,5 @@
 """Integration tests for MySQL connector API routes."""
+
 from __future__ import annotations
 
 import os
@@ -85,7 +86,6 @@ def mysql_api_db(mysql_creds: dict):
 
 @pytest.mark.integration
 class TestMySQLConnectorApi:
-
     def test_test_connection(self, client, mysql_creds):
         resp = client.post("/api/connectors/mysql/test", json=mysql_creds)
         assert resp.status_code == 200
@@ -126,7 +126,9 @@ class TestMySQLConnectorApi:
         assert rels[0]["confidence"] == 1.0
 
     def test_import_creates_datasets_and_relationship(
-        self, client, mysql_api_db,
+        self,
+        client,
+        mysql_api_db,
     ):
         creds = mysql_api_db
         resp = client.post(
@@ -146,26 +148,28 @@ class TestMySQLConnectorApi:
 
         rels = client.get("/api/relationships").json()
         mysql_rels = [
-            r for r in rels
-            if r.get("connector_source") == "mysql"
-            and r.get("source_column") == "user_id"
+            r
+            for r in rels
+            if r.get("connector_source") == "mysql" and r.get("source_column") == "user_id"
         ]
         assert len(mysql_rels) >= 1
 
 
 @pytest.mark.integration
 class TestMySQLDataSourceApi:
-
     def test_datasource_round_trip(self, client, mysql_api_db):
         creds = mysql_api_db
         name = f"mysql-test-{uuid.uuid4().hex[:8]}"
-        create = client.post("/api/datasources", json={
-            "name": name,
-            "connector_type": "mysql",
-            "config": creds,
-            "database": creds["database"],
-            "schema_name": creds["database"],
-        })
+        create = client.post(
+            "/api/datasources",
+            json={
+                "name": name,
+                "connector_type": "mysql",
+                "config": creds,
+                "database": creds["database"],
+                "schema_name": creds["database"],
+            },
+        )
         assert create.status_code == 201, create.text
         source_id = create.json()["id"]
         assert "host" in create.json()["config_summary"]
@@ -190,9 +194,10 @@ class TestMySQLDataSourceApi:
 
 @pytest.mark.integration
 class TestMySQLSynthesisDispatch:
-
     def test_synthesis_job_accepts_mysql_credentials(
-        self, client, mysql_api_db,
+        self,
+        client,
+        mysql_api_db,
     ):
         creds = mysql_api_db
         schema = creds["database"]
@@ -209,18 +214,22 @@ class TestMySQLSynthesisDispatch:
         assert imp.status_code == 200
         ds_id = imp.json()["dataset_ids"][0]
 
-        gen = client.post("/api/synthetic/generate", json={
-            "credentials": creds,
-            "database": creds["database"],
-            "schema_name": schema,
-            "tables": [{"dataset_id": ds_id, "table_name": "users"}],
-            "scale": 0.5,
-            "seed": 42,
-        })
+        gen = client.post(
+            "/api/synthetic/generate",
+            json={
+                "credentials": creds,
+                "database": creds["database"],
+                "schema_name": schema,
+                "tables": [{"dataset_id": ds_id, "table_name": "users"}],
+                "scale": 0.5,
+                "seed": 42,
+            },
+        )
         assert gen.status_code == 202, gen.text
         job_id = gen.json()["job_id"]
 
         import time
+
         for _ in range(60):
             status = client.get(f"/api/synthetic/jobs/{job_id}").json()
             if status["status"] in ("done", "failed"):

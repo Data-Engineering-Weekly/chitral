@@ -1,4 +1,5 @@
 """Integration tests for MongoDB connector API routes."""
+
 from __future__ import annotations
 
 import os
@@ -35,15 +36,19 @@ def mongodb_api_db(mongodb_creds: dict):
     try:
         db.drop_collection("users")
         db.drop_collection("orders")
-        db["users"].insert_many([
-            {"_id": 1, "email": "a@x.com", "country": "US"},
-            {"_id": 2, "email": "b@x.com", "country": "DE"},
-        ])
-        db["orders"].insert_many([
-            {"_id": 1, "user_id": 1, "amount": 10.0},
-            {"_id": 2, "user_id": 1, "amount": 20.0},
-            {"_id": 3, "user_id": 2, "amount": 5.0},
-        ])
+        db["users"].insert_many(
+            [
+                {"_id": 1, "email": "a@x.com", "country": "US"},
+                {"_id": 2, "email": "b@x.com", "country": "DE"},
+            ]
+        )
+        db["orders"].insert_many(
+            [
+                {"_id": 1, "user_id": 1, "amount": 10.0},
+                {"_id": 2, "user_id": 1, "amount": 20.0},
+                {"_id": 3, "user_id": 2, "amount": 5.0},
+            ]
+        )
         yield mongodb_creds
     finally:
         db.drop_collection("users")
@@ -53,7 +58,6 @@ def mongodb_api_db(mongodb_creds: dict):
 
 @pytest.mark.integration
 class TestMongoDBConnectorApi:
-
     def test_test_connection(self, client, mongodb_creds):
         resp = client.post("/api/connectors/mongodb/test", json=mongodb_creds)
         assert resp.status_code == 200
@@ -91,7 +95,9 @@ class TestMongoDBConnectorApi:
         assert resp.json()["relationships"] == []
 
     def test_import_creates_datasets_no_relationships(
-        self, client, mongodb_api_db,
+        self,
+        client,
+        mongodb_api_db,
     ):
         creds = mongodb_api_db
         resp = client.post(
@@ -112,17 +118,19 @@ class TestMongoDBConnectorApi:
 
 @pytest.mark.integration
 class TestMongoDBDataSourceApi:
-
     def test_datasource_round_trip(self, client, mongodb_api_db):
         creds = mongodb_api_db
         name = f"mongodb-test-{uuid.uuid4().hex[:8]}"
-        create = client.post("/api/datasources", json={
-            "name": name,
-            "connector_type": "mongodb",
-            "config": creds,
-            "database": "synthlayer_test",
-            "schema_name": DEFAULT_SCHEMA,
-        })
+        create = client.post(
+            "/api/datasources",
+            json={
+                "name": name,
+                "connector_type": "mongodb",
+                "config": creds,
+                "database": "synthlayer_test",
+                "schema_name": DEFAULT_SCHEMA,
+            },
+        )
         assert create.status_code == 201, create.text
         source_id = create.json()["id"]
         summary = create.json()["config_summary"]
@@ -150,9 +158,10 @@ class TestMongoDBDataSourceApi:
 
 @pytest.mark.integration
 class TestMongoDBSynthesisDispatch:
-
     def test_synthesis_job_accepts_mongodb_credentials(
-        self, client, mongodb_api_db,
+        self,
+        client,
+        mongodb_api_db,
     ):
         creds = mongodb_api_db
         imp = client.post(
@@ -168,18 +177,22 @@ class TestMongoDBSynthesisDispatch:
         assert imp.status_code == 200
         ds_id = imp.json()["dataset_ids"][0]
 
-        gen = client.post("/api/synthetic/generate", json={
-            "credentials": creds,
-            "database": "synthlayer_test",
-            "schema_name": DEFAULT_SCHEMA,
-            "tables": [{"dataset_id": ds_id, "table_name": "users"}],
-            "scale": 0.5,
-            "seed": 42,
-        })
+        gen = client.post(
+            "/api/synthetic/generate",
+            json={
+                "credentials": creds,
+                "database": "synthlayer_test",
+                "schema_name": DEFAULT_SCHEMA,
+                "tables": [{"dataset_id": ds_id, "table_name": "users"}],
+                "scale": 0.5,
+                "seed": 42,
+            },
+        )
         assert gen.status_code == 202, gen.text
         job_id = gen.json()["job_id"]
 
         import time
+
         status = {}
         for _ in range(60):
             status = client.get(f"/api/synthetic/jobs/{job_id}").json()

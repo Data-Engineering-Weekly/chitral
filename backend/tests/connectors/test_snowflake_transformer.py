@@ -1,4 +1,5 @@
 """Unit tests for SnowflakeTransformer cardinality inference."""
+
 from __future__ import annotations
 
 from app.connectors.base import FieldInfo, InferredRelationship, TableInfo

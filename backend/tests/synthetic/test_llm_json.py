@@ -3,6 +3,7 @@ Unit tests for LLMJsonGenerator — prompt building, validation, batch generatio
 
 OpenAI is mocked — no real API calls.
 """
+
 from __future__ import annotations
 
 import json
@@ -21,10 +22,10 @@ from app.connectors.snowflake.llm_json import (
     _validate_object,
 )
 
-
 # ---------------------------------------------------------------------------
 # Minimal stubs matching JsonColumnSchema / JsonFieldInfo
 # ---------------------------------------------------------------------------
+
 
 @dataclass
 class FakeJsonFieldInfo:
@@ -101,8 +102,8 @@ def _make_properties_schema() -> FakeJsonColumnSchema:
 # Prompt building tests
 # ---------------------------------------------------------------------------
 
-class TestBuildUserMessage:
 
+class TestBuildUserMessage:
     def test_basic_schema(self):
         schema = _make_properties_schema()
         msg = _build_user_message(schema, 10, None, None)
@@ -137,10 +138,12 @@ class TestBuildUserMessage:
 
     def test_with_context(self):
         schema = _make_properties_schema()
-        ctx = pd.DataFrame({
-            "country": ["US", "JP", "US", "JP", "US"],
-            "plan": ["enterprise", "starter", "enterprise", "starter", "enterprise"],
-        })
+        ctx = pd.DataFrame(
+            {
+                "country": ["US", "JP", "US", "JP", "US"],
+                "plan": ["enterprise", "starter", "enterprise", "starter", "enterprise"],
+            }
+        )
         msg = _build_user_message(schema, 5, ctx, None)
         assert "Context" in msg
         assert "country=US" in msg
@@ -169,23 +172,27 @@ class TestBuildSystemMessage:
 # Context column selection tests
 # ---------------------------------------------------------------------------
 
-class TestSelectContextColumns:
 
+class TestSelectContextColumns:
     def test_excludes_id_columns(self):
-        df = pd.DataFrame({
-            "user_id": list(range(10)),
-            "country": ["US", "JP"] * 5,
-            "plan": ["a", "b"] * 5,
-        })
+        df = pd.DataFrame(
+            {
+                "user_id": list(range(10)),
+                "country": ["US", "JP"] * 5,
+                "plan": ["a", "b"] * 5,
+            }
+        )
         cols = _select_context_columns(df)
         assert "user_id" not in cols
         assert "country" in cols
 
     def test_excludes_high_cardinality(self):
-        df = pd.DataFrame({
-            "email": [f"user{i}@example.com" for i in range(100)],
-            "country": ["US"] * 50 + ["JP"] * 50,
-        })
+        df = pd.DataFrame(
+            {
+                "email": [f"user{i}@example.com" for i in range(100)],
+                "country": ["US"] * 50 + ["JP"] * 50,
+            }
+        )
         cols = _select_context_columns(df)
         assert "email" not in cols
         assert "country" in cols
@@ -211,8 +218,8 @@ class TestSelectContextColumns:
 # Validation tests
 # ---------------------------------------------------------------------------
 
-class TestValidateObject:
 
+class TestValidateObject:
     def setup_method(self):
         self.schema = _make_properties_schema()
 
@@ -258,8 +265,8 @@ class TestValidateObject:
 # Batch range computation
 # ---------------------------------------------------------------------------
 
-class TestComputeBatchRanges:
 
+class TestComputeBatchRanges:
     def test_exact_division(self):
         ranges = _compute_batch_ranges(100, 50)
         assert ranges == [(0, 50), (50, 100)]
@@ -281,6 +288,7 @@ class TestComputeBatchRanges:
 # Batch generation tests (mocked OpenAI)
 # ---------------------------------------------------------------------------
 
+
 def _make_openai_response(rows: list[dict], prompt_tokens: int = 100, completion_tokens: int = 200):
     """Build a mock OpenAI ChatCompletion response."""
     mock_response = MagicMock()
@@ -293,7 +301,6 @@ def _make_openai_response(rows: list[dict], prompt_tokens: int = 100, completion
 
 
 class TestGenerateBatches:
-
     @patch("app.connectors.snowflake.llm_json.OpenAI")
     def test_single_batch(self, MockOpenAI):
         mock_client = MagicMock()
@@ -404,7 +411,7 @@ class TestGenerateBatches:
         gen._client = mock_client
 
         schema = _make_properties_schema()
-        series, stats = gen.generate_json_column(schema, num_rows=100)
+        _series, stats = gen.generate_json_column(schema, num_rows=100)
 
         assert stats.total_prompt_tokens == 300
         assert stats.total_completion_tokens == 600
@@ -441,8 +448,8 @@ class TestGenerateBatches:
 # GenerationStats
 # ---------------------------------------------------------------------------
 
-class TestGenerationStats:
 
+class TestGenerationStats:
     def test_defaults(self):
         stats = GenerationStats()
         assert stats.total_prompt_tokens == 0

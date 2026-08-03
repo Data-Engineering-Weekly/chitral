@@ -60,22 +60,45 @@ test.describe('Canvas – Core Interactions', () => {
     await page.waitForTimeout(500);
 
     // Results counter should show
-    await expect(page.getByText(/result\(s\) found/)).toBeVisible();
+    await expect(page.getByText(/visible result/)).toBeVisible();
 
     // Clear search
     await page.locator('button').filter({ has: page.locator('svg') }).locator('visible=true').last().click();
-    await expect(page.getByText(/result\(s\) found/)).toBeHidden();
+    await expect(page.getByText(/visible result/)).toBeHidden();
   });
 
-  test('"Auto Layout" rearranges nodes without error', async ({ page }) => {
-    const name = `dim_layout_${Date.now()}`;
-    await createDataset(page, name);
+  test('"Auto Layout" changes node positions', async ({ page }) => {
+    const nameA = `dim_layout_a_${Date.now()}`;
+    const nameB = `dim_layout_b_${Date.now()}`;
+    await createDataset(page, nameA);
+    await createDataset(page, nameB);
+
+    const nodeA = page.locator('.react-flow__node').filter({ hasText: nameA });
+    const nodeB = page.locator('.react-flow__node').filter({ hasText: nameB });
+    await expect(nodeA).toBeVisible({ timeout: 5000 });
+    await expect(nodeB).toBeVisible({ timeout: 5000 });
+
+    const before = await Promise.all([
+      nodeA.evaluate((el) => el.getAttribute('style') ?? ''),
+      nodeB.evaluate((el) => el.getAttribute('style') ?? ''),
+    ]);
 
     await page.getByText('Auto Layout').click();
+    // ELK + fitView animation
+    await page.waitForTimeout(1200);
 
-    // Page should not crash – canvas and node still visible
-    await expect(
-      page.locator('.react-flow__node').filter({ hasText: name }),
-    ).toBeVisible({ timeout: 5000 });
+    await expect(nodeA).toBeVisible();
+    await expect(nodeB).toBeVisible();
+
+    const after = await Promise.all([
+      nodeA.evaluate((el) => el.getAttribute('style') ?? ''),
+      nodeB.evaluate((el) => el.getAttribute('style') ?? ''),
+    ]);
+
+    // At least one node must move — proves controlled state accepted the layout.
+    expect(
+      after[0] !== before[0] || after[1] !== before[1],
+      `Auto Layout did not change node styles.\nBefore: ${before}\nAfter: ${after}`,
+    ).toBe(true);
   });
 });

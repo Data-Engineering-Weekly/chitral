@@ -4,7 +4,7 @@ SHELL := /bin/bash
 NVM_NODE_BIN := $(HOME)/.nvm/versions/node/$(shell ls $(HOME)/.nvm/versions/node 2>/dev/null | sort -V | tail -1)/bin
 export PATH := $(NVM_NODE_BIN):$(PATH)
 
-.PHONY: help install backend-install frontend-install test lint build ci
+.PHONY: help install backend-install frontend-install test lint lint-backend build ci
 .PHONY: test-db-up test-db-down test-db-logs test-postgres test-postgres-profiler test-postgres-api test-postgres-sampler
 .PHONY: test-mysql test-mysql-profiler test-mysql-api test-mysql-sampler
 .PHONY: test-mongodb test-mongodb-profiler test-mongodb-api test-mongodb-sampler
@@ -27,7 +27,10 @@ install: backend-install frontend-install ## Install all dependencies
 test: ## Run backend tests
 	cd backend && uv run pytest -v
 
-lint: ## Lint the frontend
+lint-backend: ## Lint the backend (ruff)
+	cd backend && uv run ruff check app tests && uv run ruff format --check app tests
+
+lint: lint-backend ## Lint backend and frontend
 	cd frontend && npm run lint
 
 build: ## Build the frontend

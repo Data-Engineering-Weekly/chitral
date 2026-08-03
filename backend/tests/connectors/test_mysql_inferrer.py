@@ -1,4 +1,5 @@
 """Tests for MySQLRelationshipInferrer (FK metadata from information_schema)."""
+
 from __future__ import annotations
 
 import os
@@ -75,7 +76,6 @@ def seeded_fk_schema(mysql_config: MySQLConfig):
 
 
 class TestMySQLInferrerUnit:
-
     def test_fetch_query_logs_returns_empty(self):
         inferrer = MySQLRelationshipInferrer(
             MySQLConfig(host="localhost", user="u", password="p", database="db"),
@@ -91,12 +91,13 @@ class TestMySQLInferrerUnit:
 
 @pytest.mark.integration
 class TestMySQLInferrerIntegration:
-
     def test_discovers_users_orders_fk(self, seeded_fk_schema: MySQLConfig):
         inferrer = MySQLRelationshipInferrer(seeded_fk_schema)
         schema = seeded_fk_schema.database
         rels = inferrer.infer_relationships(
-            seeded_fk_schema.database, schema, ["users", "orders"],
+            seeded_fk_schema.database,
+            schema,
+            ["users", "orders"],
         )
         assert len(rels) == 1
         rel = rels[0]
@@ -113,7 +114,9 @@ class TestMySQLInferrerIntegration:
         inferrer = MySQLRelationshipInferrer(seeded_fk_schema)
         schema = seeded_fk_schema.database
         rels = inferrer.infer_relationships(
-            seeded_fk_schema.database, schema, ["orders"],
+            seeded_fk_schema.database,
+            schema,
+            ["orders"],
         )
         assert rels == []
 
@@ -121,7 +124,8 @@ class TestMySQLInferrerIntegration:
         inferrer = MySQLRelationshipInferrer(seeded_fk_schema)
         schema = seeded_fk_schema.database
         rels = inferrer.infer_relationships(
-            seeded_fk_schema.database, schema,
+            seeded_fk_schema.database,
+            schema,
             ["users", "orders", "articles"],
         )
         assert len(rels) == 1
@@ -131,7 +135,9 @@ class TestMySQLInferrerIntegration:
         inferrer = MySQLRelationshipInferrer(seeded_fk_schema)
         schema = seeded_fk_schema.database
         rels = inferrer.infer_relationships(
-            seeded_fk_schema.database, schema, ["USERS", "Orders"],
+            seeded_fk_schema.database,
+            schema,
+            ["USERS", "Orders"],
         )
         assert len(rels) == 1
         assert rels[0].source_table.lower() == "users"
@@ -140,7 +146,6 @@ class TestMySQLInferrerIntegration:
 
 @pytest.mark.integration
 class TestMySQLCompositeFk:
-
     @pytest.fixture()
     def composite_schema(self, mysql_config: MySQLConfig):
         conn = mysql_config.connect()
@@ -178,12 +183,14 @@ class TestMySQLCompositeFk:
             conn.close()
 
     def test_composite_fk_emits_one_edge_per_column_pair(
-        self, composite_schema: MySQLConfig,
+        self,
+        composite_schema: MySQLConfig,
     ):
         inferrer = MySQLRelationshipInferrer(composite_schema)
         schema = composite_schema.database
         rels = inferrer.infer_relationships(
-            composite_schema.database, schema,
+            composite_schema.database,
+            schema,
             ["order_lines", "line_items"],
         )
         assert len(rels) == 2

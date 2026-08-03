@@ -7,6 +7,7 @@ never materializing a full table.
 
 Layout: {base_dir}/{job_id}/{table}.parquet (+ cached download ZIPs).
 """
+
 from __future__ import annotations
 
 import logging
@@ -24,6 +25,14 @@ _CSV_CHUNK_ROWS = 65_536
 
 
 def base_dir(configured: str | None = None) -> Path:
+    """Handle base dir.
+
+    Args:
+        configured: str | None.
+
+    Returns:
+        Path.
+    """
     if configured:
         return Path(configured)
     return Path(tempfile.gettempdir()) / "synthlayer-jobs"
@@ -38,10 +47,20 @@ class ParquetArtifactWriter:
         self._writers: dict[str, pq.ParquetWriter] = {}
 
     def write_batch(self, table: str, batch: pa.RecordBatch) -> None:
+        """Handle write batch.
+
+        Args:
+            table: str.
+            batch: pa.RecordBatch.
+
+        Returns:
+            None.
+        """
         writer = self._writers.get(table)
         if writer is None:
             writer = pq.ParquetWriter(
-                self._job_dir / f"{table}.parquet", batch.schema,
+                self._job_dir / f"{table}.parquet",
+                batch.schema,
             )
             self._writers[table] = writer
         writer.write_batch(batch)
@@ -55,7 +74,7 @@ class ParquetArtifactWriter:
         self._writers.clear()
         return paths
 
-    def __enter__(self) -> "ParquetArtifactWriter":
+    def __enter__(self) -> ParquetArtifactWriter:
         return self
 
     def __exit__(self, *exc) -> None:
@@ -63,15 +82,32 @@ class ParquetArtifactWriter:
 
 
 def create_job_dir(job_id: str, configured: str | None = None) -> Path:
+    """Create create job dir.
+
+    Args:
+        job_id: str.
+        configured: str | None.
+
+    Returns:
+        Path.
+    """
     job_dir = base_dir(configured) / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     return job_dir
 
 
 def delete_job_dir(artifact_dir: str) -> None:
+    """Delete delete job dir.
+
+    Args:
+        artifact_dir: str.
+
+    Returns:
+        None.
+    """
     try:
         shutil.rmtree(artifact_dir, ignore_errors=True)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.warning("Could not remove artifact dir %s", artifact_dir)
 
 

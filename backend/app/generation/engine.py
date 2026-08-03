@@ -11,15 +11,16 @@ retained in memory (the only state that grows with row count: one array
 per referenced parent column) so FK columns sample real generated parent
 keys — referential integrity holds by construction.
 """
+
 from __future__ import annotations
 
+import copy
 import logging
-from typing import TYPE_CHECKING, Any, Callable
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pyarrow as pa
-
-import copy
 
 from app.connectors.base import BaseSynthesizer, SynthesisResult
 from app.connectors.snowflake.profiler import (
@@ -54,30 +55,32 @@ class ProfileSynthesizer(BaseSynthesizer):
 
     def __init__(
         self,
-        datasets: "list[Dataset]",
-        relationships: "list[Relationship]",
-        profiles: "list[TableProfile] | None" = None,
-        rel_profiles: "list[RelationshipProfile] | None" = None,
+        datasets: list[Dataset],
+        relationships: list[Relationship],
+        profiles: list[TableProfile] | None = None,
+        rel_profiles: list[RelationshipProfile] | None = None,
         llm_generator: Any = None,
         llm_json_columns: set[tuple[str, str]] | None = None,
         seed: int | None = None,
         row_targets: dict[str, int] | None = None,
-        conditioned_profiles: "list[Any] | None" = None,
+        conditioned_profiles: list[Any] | None = None,
     ) -> None:
         self._datasets = datasets
         self._relationships = relationships
-        self._profiles: dict[str, "TableProfile"] = {
+        self._profiles: dict[str, TableProfile] = {
             p.table_name.upper(): p for p in (profiles or [])
         }
-        self._rel_profiles: dict[tuple[str, str, str, str], "RelationshipProfile"] = {
-            (rp.parent_table.upper(), rp.parent_column.upper(),
-             rp.child_table.upper(), rp.child_column.upper()): rp
+        self._rel_profiles: dict[tuple[str, str, str, str], RelationshipProfile] = {
+            (
+                rp.parent_table.upper(),
+                rp.parent_column.upper(),
+                rp.child_table.upper(),
+                rp.child_column.upper(),
+            ): rp
             for rp in (rel_profiles or [])
         }
         self._llm_generator = llm_generator
-        self._llm_json_columns = {
-            (t.upper(), c.upper()) for t, c in (llm_json_columns or set())
-        }
+        self._llm_json_columns = {(t.upper(), c.upper()) for t, c in (llm_json_columns or set())}
         self._seed = seed if seed is not None else 0
         self._row_targets = row_targets or {}
         self._json_few_shot: dict[str, dict[str, list[dict]]] = {}
@@ -99,7 +102,7 @@ class ProfileSynthesizer(BaseSynthesizer):
 
         # Cross-table conditioning: child table -> ConditionedChildProfile
         self._conditioned: dict[str, Any] = {}
-        for ccp in (conditioned_profiles or []):
+        for ccp in conditioned_profiles or []:
             ckey = ccp.child_table.upper()
             if ckey not in self._conditioned:
                 self._conditioned[ckey] = ccp
@@ -116,7 +119,9 @@ class ProfileSynthesizer(BaseSynthesizer):
             parent_col, child_col = resolve_join_columns(rel)
             if not parent_col or not child_col:
                 logger.warning(
-                    "Skipping relationship %s->%s: no join columns.", parent, child,
+                    "Skipping relationship %s->%s: no join columns.",
+                    parent,
+                    child,
                 )
                 continue
             self._fk_map[(child.upper(), child_col.upper())] = (parent, parent_col)
@@ -124,14 +129,16 @@ class ProfileSynthesizer(BaseSynthesizer):
             if getattr(rel, "correlated_fanout", False):
                 self._correlated_rels.add((child.upper(), child_col.upper()))
 
-            for cc in (getattr(rel, "column_pairs", None) or []):
+            for cc in getattr(rel, "column_pairs", None) or []:
                 if cc.get("role") == "constraint":
-                    self._constraint_pairs.setdefault(child.upper(), []).append({
-                        "child_join_col": child_col,
-                        "parent_table": parent,
-                        "parent_constraint_col": cc["source_column"],
-                        "child_constraint_col": cc["target_column"],
-                    })
+                    self._constraint_pairs.setdefault(child.upper(), []).append(
+                        {
+                            "child_join_col": child_col,
+                            "parent_table": parent,
+                            "parent_constraint_col": cc["source_column"],
+                            "child_constraint_col": cc["target_column"],
+                        }
+                    )
                     self._retain_aligned.add(
                         (parent.upper(), cc["source_column"].upper()),
                     )
@@ -140,7 +147,8 @@ class ProfileSynthesizer(BaseSynthesizer):
         self._retained_arrays: dict[tuple[str, str], np.ndarray] = {}
         # row-aligned retention: (TABLE, COL) -> (full values, null mask|None)
         self._retained_aligned: dict[
-            tuple[str, str], tuple[np.ndarray, np.ndarray | None],
+            tuple[str, str],
+            tuple[np.ndarray, np.ndarray | None],
         ] = {}
         # join columns that dropped null rows: (TABLE, COL) -> original row
         # indices of the kept values (None when nothing was dropped)
@@ -150,7 +158,7 @@ class ProfileSynthesizer(BaseSynthesizer):
     # BaseSynthesizer lifecycle
     # ------------------------------------------------------------------
 
-    def train(self, samples: "list[TableSample]") -> None:
+    def train(self, samples: list[TableSample]) -> None:
         """No model to fit. Captures JSON few-shot examples when an LLM
         template tier is configured, then drops the samples (privacy)."""
         if self._llm_generator is not None:
@@ -171,12 +179,11 @@ class ProfileSynthesizer(BaseSynthesizer):
 
         score, warnings = self.generate_to_sink(sink, scale=scale)
 
-        tables = {
-            name: pa.Table.from_batches(parts).to_pandas()
-            for name, parts in batches.items()
-        }
+        tables = {name: pa.Table.from_batches(parts).to_pandas() for name, parts in batches.items()}
         return SynthesisResult(
-            tables=tables, quality_score=score, diagnostic_warnings=warnings,
+            tables=tables,
+            quality_score=score,
+            diagnostic_warnings=warnings,
         )
 
     # ------------------------------------------------------------------
@@ -208,18 +215,26 @@ class ProfileSynthesizer(BaseSynthesizer):
             n_rows = self._row_targets.get(table)
             if n_rows is None:
                 base_rows = profile.total_rows if profile else 1000
-                n_rows = max(int(round(base_rows * scale)), 1)
+                n_rows = max(round(base_rows * scale), 1)
             if progress:
                 progress(f"Generating {n_rows:,} rows for {table}…")
             self._generate_table(
-                ds, profile, n_rows, sink, collectors, profiles_by_column,
-                pair_collectors, tuple_collectors, warnings,
+                ds,
+                profile,
+                n_rows,
+                sink,
+                collectors,
+                profiles_by_column,
+                pair_collectors,
+                tuple_collectors,
+                warnings,
             )
 
         if progress:
             progress("Scoring quality against profiles…")
         score, q_warnings = quality.evaluate(
-            profiles_by_column, collectors,
+            profiles_by_column,
+            collectors,
             pair_collectors=pair_collectors,
             tuple_collectors=tuple_collectors,
         )
@@ -227,8 +242,8 @@ class ProfileSynthesizer(BaseSynthesizer):
 
     def _generate_table(
         self,
-        ds: "Dataset",
-        profile: "TableProfile | None",
+        ds: Dataset,
+        profile: TableProfile | None,
         n_rows: int,
         sink: Sink,
         collectors: dict[str, quality.StatsCollector],
@@ -247,9 +262,16 @@ class ProfileSynthesizer(BaseSynthesizer):
             col_profile = profile.get_column(f.name) if profile else None
             if col_profile is None:
                 col_profile = _stub_profile(f.name, f.data_type, n_rows)
-            plans.append(self._build_plan(
-                tkey, f, col_profile, json_schemas, warnings, n_rows,
-            ))
+            plans.append(
+                self._build_plan(
+                    tkey,
+                    f,
+                    col_profile,
+                    json_schemas,
+                    warnings,
+                    n_rows,
+                )
+            )
 
         # Per-table synthesis_config (ordering rules etc.), validated against
         # the plans — dangling column names are dropped with a warning.
@@ -259,37 +281,58 @@ class ProfileSynthesizer(BaseSynthesizer):
         # Composite unique groups claim their member plans (role="composite")
         # BEFORE ordering rules are finalized, so rules can't touch members.
         composite_groups = self._build_composite_groups(
-            table, tkey, table_constraints.composite_unique_keys,
-            plans_by_upper, n_rows, warnings,
+            table,
+            tkey,
+            table_constraints.composite_unique_keys,
+            plans_by_upper,
+            n_rows,
+            warnings,
         )
         for group in composite_groups:
             tuple_collectors.append(
                 quality.TupleUniqueCollector(table, group.columns),
             )
-        group_tuple_collectors = list(
-            zip(composite_groups, tuple_collectors[-len(composite_groups):]),
-        ) if composite_groups else []
+        group_tuple_collectors = (
+            list(
+                zip(composite_groups, tuple_collectors[-len(composite_groups) :], strict=False),
+            )
+            if composite_groups
+            else []
+        )
 
         # Discriminator row context (conditional generation), built after
         # roles are final so key columns are never conditioned.
         disc_ctx = self._build_discriminator_context(
-            profile, plans_by_upper, table, tkey,
-            collectors, profiles_by_column, warnings,
+            profile,
+            plans_by_upper,
+            table,
+            tkey,
+            collectors,
+            profiles_by_column,
+            warnings,
         )
         # Cross-table conditioning: group ids derived from the sampled
         # parent rows instead of drawn from rng. Own discriminator wins.
         cond_ctx = self._build_conditioning_context(
-            disc_ctx, plans_by_upper, table, tkey,
-            collectors, profiles_by_column, warnings,
+            disc_ctx,
+            plans_by_upper,
+            table,
+            tkey,
+            collectors,
+            profiles_by_column,
+            warnings,
         )
 
         table_constraints.ordering_rules = [
-            rule for rule in table_constraints.ordering_rules
+            rule
+            for rule in table_constraints.ordering_rules
             if not _rule_touches_composite(rule, plans_by_upper, table, warnings)
         ]
         rule_collectors = {
             (rule.lower, rule.higher): quality.PairOrderCollector(
-                table, rule.lower, rule.higher,
+                table,
+                rule.lower,
+                rule.higher,
             )
             for rule in table_constraints.ordering_rules
         }
@@ -300,22 +343,15 @@ class ProfileSynthesizer(BaseSynthesizer):
             profiles_by_column[key] = plan.profile
             collectors[key] = quality.StatsCollector(
                 key,
-                track_unique=plan.role in ("pk",) or (
-                    plan.role == "value" and plan.profile.uniqueness is not None
-                ),
+                track_unique=plan.role in ("pk",)
+                or (plan.role == "value" and plan.profile.uniqueness is not None),
                 role=plan.role,
             )
 
         constraint_pairs = self._constraint_pairs.get(tkey, [])
-        retained_cols = {
-            col for (t, col) in self._retain if t == tkey
-        }
-        aligned_cols = {
-            col for (t, col) in self._retain_aligned if t == tkey
-        }
-        retained_parts: dict[str, list[np.ndarray]] = {
-            col: [] for col in retained_cols
-        }
+        retained_cols = {col for (t, col) in self._retain if t == tkey}
+        aligned_cols = {col for (t, col) in self._retain_aligned if t == tkey}
+        retained_parts: dict[str, list[np.ndarray]] = {col: [] for col in retained_cols}
         # original row indices of values kept in retained_parts
         keep_parts: dict[str, list[np.ndarray]] = {col: [] for col in retained_cols}
         keep_dropped: dict[str, bool] = {col: False for col in retained_cols}
@@ -341,7 +377,7 @@ class ProfileSynthesizer(BaseSynthesizer):
                 for col, idx in group.last_parent_indices.items():
                     fk_indices[col.upper()] = idx
 
-            def gen_plan(plan: "_ColumnPlan") -> None:
+            def gen_plan(plan: _ColumnPlan) -> None:
                 col_rng = derive_rng(self._seed, "col", tkey, plan.name.upper(), batch_idx)
                 values = plan.generator.generate(bn, rng=col_rng, batch_start=offset)
 
@@ -356,18 +392,19 @@ class ProfileSynthesizer(BaseSynthesizer):
                                 values[mask_g] = variant.generate(
                                     count,
                                     rng=derive_rng(
-                                        self._seed, "col", tkey,
-                                        plan.name.upper(), batch_idx, gi,
+                                        self._seed,
+                                        "col",
+                                        tkey,
+                                        plan.name.upper(),
+                                        batch_idx,
+                                        gi,
                                     ),
                                     batch_start=0,
                                 )
 
                 null_rate = 0.0 if plan.role == "pk" else plan.profile.null_rate
                 mask = None
-                if (
-                    group_ids is not None
-                    and plan.group_null_rates is not None
-                ):
+                if group_ids is not None and plan.group_null_rates is not None:
                     # -1 sentinel rows (NULL fk / unmatched parent) fall back
                     # to the base null rate — never index with the sentinel.
                     rates = np.where(
@@ -378,12 +415,20 @@ class ProfileSynthesizer(BaseSynthesizer):
                     rates = np.where(np.isnan(rates), null_rate, rates)
                     if (rates > 0).any():
                         null_rng = derive_rng(
-                            self._seed, "null", tkey, plan.name.upper(), batch_idx,
+                            self._seed,
+                            "null",
+                            tkey,
+                            plan.name.upper(),
+                            batch_idx,
                         )
                         mask = null_rng.random(bn) < rates
                 elif null_rate > 0:
                     null_rng = derive_rng(
-                        self._seed, "null", tkey, plan.name.upper(), batch_idx,
+                        self._seed,
+                        "null",
+                        tkey,
+                        plan.name.upper(),
+                        batch_idx,
                     )
                     mask = null_rng.random(bn) < null_rate
 
@@ -402,13 +447,15 @@ class ProfileSynthesizer(BaseSynthesizer):
 
             if disc_ctx is not None:
                 group_ids = disc_ctx.draw_group_ids(
-                    bn, derive_rng(self._seed, "disc", tkey, batch_idx),
+                    bn,
+                    derive_rng(self._seed, "disc", tkey, batch_idx),
                 )
             elif cond_ctx is not None:
                 fk_idx = fk_indices.get(cond_ctx.fk_col)
                 if fk_idx is not None:
                     group_ids = cond_ctx.derive_group_ids(
-                        fk_idx, masks.get(cond_ctx.fk_col_name),
+                        fk_idx,
+                        masks.get(cond_ctx.fk_col_name),
                     )
 
             for plan in plans:
@@ -443,16 +490,16 @@ class ProfileSynthesizer(BaseSynthesizer):
                 if child_col:
                     vals, pmask = aligned
                     arrays[child_col] = vals[row_idx]
-                    masks[child_col] = (
-                        pmask[row_idx] if pmask is not None else None
-                    )
+                    masks[child_col] = pmask[row_idx] if pmask is not None else None
 
             # Intra-table ordering rules (lower <= higher), enforced by
             # swapping out-of-order pairs — after co-match copies so the
             # final values are constrained, before observe/emit.
             if table_constraints.ordering_rules:
                 apply_ordering_rules(
-                    arrays, masks, table_constraints.ordering_rules,
+                    arrays,
+                    masks,
+                    table_constraints.ordering_rules,
                 )
                 for rule in table_constraints.ordering_rules:
                     joint = np.ones(bn, dtype=bool)
@@ -460,7 +507,9 @@ class ProfileSynthesizer(BaseSynthesizer):
                         if m is not None:
                             joint &= ~m
                     rule_collectors[(rule.lower, rule.higher)].observe(
-                        arrays[rule.lower], arrays[rule.higher], joint,
+                        arrays[rule.lower],
+                        arrays[rule.higher],
+                        joint,
                     )
 
             for group, tc in group_tuple_collectors:
@@ -516,10 +565,9 @@ class ProfileSynthesizer(BaseSynthesizer):
             if parts:
                 values = np.concatenate([v for v, _ in parts])
                 if any(m is not None for _, m in parts):
-                    mask = np.concatenate([
-                        m if m is not None else np.zeros(len(v), dtype=bool)
-                        for v, m in parts
-                    ])
+                    mask = np.concatenate(
+                        [m if m is not None else np.zeros(len(v), dtype=bool) for v, m in parts]
+                    )
                 else:
                     mask = None
                 self._retained_aligned[(tkey, col)] = (values, mask)
@@ -532,21 +580,23 @@ class ProfileSynthesizer(BaseSynthesizer):
 
     def _build_discriminator_context(
         self,
-        profile: "TableProfile | None",
-        plans_by_upper: dict[str, "_ColumnPlan"],
+        profile: TableProfile | None,
+        plans_by_upper: dict[str, _ColumnPlan],
         table: str,
         tkey: str,
         collectors: dict[str, quality.StatsCollector],
         profiles_by_column: dict[str, ColumnProfile],
         warnings: list[str],
-    ) -> "_DiscriminatorContext | None":
+    ) -> _DiscriminatorContext | None:
         disc = profile.discriminator if profile else None
         if disc is None:
             return None
 
         disc_plan = plans_by_upper.get(disc.column.upper())
-        if disc_plan is None or disc_plan.role != "value" or (
-            disc_plan.profile.uniqueness is not None
+        if (
+            disc_plan is None
+            or disc_plan.role != "value"
+            or (disc_plan.profile.uniqueness is not None)
         ):
             warnings.append(
                 f"{table}: discriminator '{disc.column}' is not a plain value "
@@ -555,7 +605,9 @@ class ProfileSynthesizer(BaseSynthesizer):
             return None
 
         ctx = _DiscriminatorContext(
-            disc_plan, disc.groups, disc.group_freqs,
+            disc_plan,
+            disc.groups,
+            disc.group_freqs,
             disc.groups.index(OTHER_GROUP) if OTHER_GROUP in disc.groups else None,
         )
         ctx.spot_checks = self._attach_group_variants(
@@ -580,13 +632,13 @@ class ProfileSynthesizer(BaseSynthesizer):
         other_idx: int | None,
         stats_for,
         exclude_plan,
-        plans_by_upper: dict[str, "_ColumnPlan"],
+        plans_by_upper: dict[str, _ColumnPlan],
         table: str,
         tkey: str,
         key_for,
         collectors: dict[str, quality.StatsCollector],
         profiles_by_column: dict[str, ColumnProfile],
-    ) -> list[tuple["_ColumnPlan", int, str]]:
+    ) -> list[tuple[_ColumnPlan, int, str]]:
         """Attach per-group generator variants + null rates to value plans.
 
         Shared by within-table (F4) and cross-table (F5) conditioning —
@@ -596,10 +648,11 @@ class ProfileSynthesizer(BaseSynthesizer):
         """
         spot_order = sorted(
             (gi for gi in range(len(groups)) if gi != other_idx),
-            key=lambda gi: group_freqs[gi], reverse=True,
-        )[:self._SPOT_CHECK_GROUPS]
+            key=lambda gi: group_freqs[gi],
+            reverse=True,
+        )[: self._SPOT_CHECK_GROUPS]
 
-        spot_checks: list[tuple["_ColumnPlan", int, str]] = []
+        spot_checks: list[tuple[_ColumnPlan, int, str]] = []
         for plan in plans_by_upper.values():
             if plan.role != "value" or plan is exclude_plan:
                 continue
@@ -627,14 +680,14 @@ class ProfileSynthesizer(BaseSynthesizer):
 
     def _build_conditioning_context(
         self,
-        disc_ctx: "_DiscriminatorContext | None",
-        plans_by_upper: dict[str, "_ColumnPlan"],
+        disc_ctx: _DiscriminatorContext | None,
+        plans_by_upper: dict[str, _ColumnPlan],
         table: str,
         tkey: str,
         collectors: dict[str, quality.StatsCollector],
         profiles_by_column: dict[str, ColumnProfile],
         warnings: list[str],
-    ) -> "_ParentConditioningContext | None":
+    ) -> _ParentConditioningContext | None:
         """Cross-table conditioning (F5): row context derived from sampled
         parent rows. The table's own discriminator takes precedence."""
         ccp = self._conditioned.get(tkey)
@@ -677,8 +730,7 @@ class ProfileSynthesizer(BaseSynthesizer):
         # ::VARCHAR labels (string compare on the rendered form).
         parent_profile = self._profiles.get(parent_tkey)
         cond_col_profile = (
-            parent_profile.get_column(ccp.conditioning_column)
-            if parent_profile else None
+            parent_profile.get_column(ccp.conditioning_column) if parent_profile else None
         )
         label_to_gi: dict[str, int] = {}
         for gi, label in enumerate(groups):
@@ -687,14 +739,16 @@ class ProfileSynthesizer(BaseSynthesizer):
             label_to_gi[label] = gi
             if cond_col_profile is not None:
                 label_to_gi.setdefault(
-                    str(_coerce_label(label, cond_col_profile)), gi,
+                    str(_coerce_label(label, cond_col_profile)),
+                    gi,
                 )
         default_gi = other_idx if other_idx is not None else -1
 
         values, pmask = aligned
         parent_group_ids = np.fromiter(
             (label_to_gi.get(str(v), default_gi) for v in values),
-            dtype=np.int64, count=len(values),
+            dtype=np.int64,
+            count=len(values),
         )
         if pmask is not None:
             parent_group_ids[pmask] = -1
@@ -714,15 +768,14 @@ class ProfileSynthesizer(BaseSynthesizer):
             group_freqs=ccp.discriminator.group_freqs,
             other_idx=other_idx,
             stats_for=lambda plan, label: ccp.column_group_stats.get(
-                plan.name, {},
+                plan.name,
+                {},
             ).get(label),
             exclude_plan=None,
             plans_by_upper=plans_by_upper,
             table=table,
             tkey=tkey,
-            key_for=lambda plan, label: (
-                f"{table}.{plan.name}[{ccp.conditioning_column}={label}]"
-            ),
+            key_for=lambda plan, label: f"{table}.{plan.name}[{ccp.conditioning_column}={label}]",
             collectors=collectors,
             profiles_by_column=profiles_by_column,
         )
@@ -737,7 +790,7 @@ class ProfileSynthesizer(BaseSynthesizer):
         table: str,
         tkey: str,
         groups: list[list[str]],
-        plans_by_upper: dict[str, "_ColumnPlan"],
+        plans_by_upper: dict[str, _ColumnPlan],
         n_rows: int,
         warnings: list[str],
     ) -> list:
@@ -753,8 +806,7 @@ class ProfileSynthesizer(BaseSynthesizer):
             member_plans = [plans_by_upper[c.upper()] for c in cols]
 
             already = next(
-                (p for p in member_plans
-                 if p.role == "pk" or p.profile.uniqueness is not None),
+                (p for p in member_plans if p.role == "pk" or p.profile.uniqueness is not None),
                 None,
             )
             if already is not None:
@@ -806,16 +858,18 @@ class ProfileSynthesizer(BaseSynthesizer):
                     )
                 p.role = "composite"
 
-            built.append(CompositeUniqueGenerator(
-                table=tkey,
-                group_idx=group_idx,
-                columns=[p.name for p in member_plans],
-                profiles={p.name: p.profile for p in member_plans},
-                total_rows=n_rows,
-                seed=self._seed,
-                fk_parent_arrays=fk_parent_arrays or None,
-                warnings=warnings,
-            ))
+            built.append(
+                CompositeUniqueGenerator(
+                    table=tkey,
+                    group_idx=group_idx,
+                    columns=[p.name for p in member_plans],
+                    profiles={p.name: p.profile for p in member_plans},
+                    total_rows=n_rows,
+                    seed=self._seed,
+                    fk_parent_arrays=fk_parent_arrays or None,
+                    warnings=warnings,
+                )
+            )
         return built
 
     # ------------------------------------------------------------------
@@ -830,7 +884,7 @@ class ProfileSynthesizer(BaseSynthesizer):
         json_schemas: dict,
         warnings: list[str],
         n_rows: int = 0,
-    ) -> "_ColumnPlan":
+    ) -> _ColumnPlan:
         name = f.name
         ckey = name.upper()
 
@@ -859,14 +913,20 @@ class ProfileSynthesizer(BaseSynthesizer):
                     hotness = self._shared_hotness.get(hot_key)
                     if hotness is None or len(hotness) != len(parent_keys):
                         hotness = derive_rng(
-                            self._seed, "fanout", parent_table.upper(),
+                            self._seed,
+                            "fanout",
+                            parent_table.upper(),
                         ).random(len(parent_keys))
                         self._shared_hotness[hot_key] = hotness
                 gen = ForeignKeyGenerator(
                     parent_keys=parent_keys,
                     rel_profile=rel_profile,
                     fanout_rng=derive_rng(
-                        self._seed, "fanout", parent_table.upper(), tkey, ckey,
+                        self._seed,
+                        "fanout",
+                        parent_table.upper(),
+                        tkey,
+                        ckey,
                     ),
                     hotness_uniforms=hotness,
                 )
@@ -879,16 +939,15 @@ class ProfileSynthesizer(BaseSynthesizer):
 
         schema = json_schemas.get(name) or json_schemas.get(name.upper())
         if schema is not None and schema.fields:
-            if (
-                (tkey, ckey) in self._llm_json_columns
-                and self._llm_generator is not None
-            ):
+            if (tkey, ckey) in self._llm_json_columns and self._llm_generator is not None:
                 from app.generation.json_generators import TemplateJsonGenerator
 
                 table_fs = self._json_few_shot.get(tkey, {})
                 few_shot = table_fs.get(name) or table_fs.get(name.upper())
                 gen = TemplateJsonGenerator(
-                    schema, self._llm_generator, few_shot_samples=few_shot,
+                    schema,
+                    self._llm_generator,
+                    few_shot_samples=few_shot,
                 )
                 if gen.llm_stats is not None:
                     warnings.append(
@@ -898,12 +957,16 @@ class ProfileSynthesizer(BaseSynthesizer):
                     )
                 return _ColumnPlan(name, "json", gen, col_profile)
             return _ColumnPlan(
-                name, "json", StructuralJsonGenerator(schema), col_profile,
+                name,
+                "json",
+                StructuralJsonGenerator(schema),
+                col_profile,
             )
 
         pool_rng = derive_rng(self._seed, "pool", tkey, ckey)
         return _ColumnPlan(
-            name, "value",
+            name,
+            "value",
             build_value_generator(col_profile, pool_rng, target_rows=n_rows),
             col_profile,
         )
@@ -911,8 +974,12 @@ class ProfileSynthesizer(BaseSynthesizer):
 
 class _ColumnPlan:
     __slots__ = (
-        "name", "role", "generator", "profile",
-        "group_variants", "group_null_rates",
+        "generator",
+        "group_null_rates",
+        "group_variants",
+        "name",
+        "profile",
+        "role",
     )
 
     def __init__(self, name: str, role: str, generator, profile: ColumnProfile):
@@ -934,10 +1001,11 @@ class _DiscriminatorContext:
     distribution — giving row-coherent cross-column correlation.
     """
 
-    __slots__ = ("plan", "labels", "cum_freqs", "other_idx", "spot_checks")
+    __slots__ = ("cum_freqs", "labels", "other_idx", "plan", "spot_checks")
 
-    def __init__(self, plan: _ColumnPlan, labels: list[str],
-                 freqs: list[float], other_idx: int | None) -> None:
+    def __init__(
+        self, plan: _ColumnPlan, labels: list[str], freqs: list[float], other_idx: int | None
+    ) -> None:
         self.plan = plan
         self.labels = labels
         total = sum(freqs) or 1.0
@@ -947,11 +1015,19 @@ class _DiscriminatorContext:
         self.spot_checks: list[tuple[_ColumnPlan, int, str]] = []
 
     def draw_group_ids(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        """Handle draw group ids.
+
+        Args:
+            n: int.
+            rng: np.random.Generator.
+
+        Returns:
+            np.ndarray.
+        """
         idx = np.searchsorted(self.cum_freqs, rng.random(n), side="right")
         return np.clip(idx, 0, len(self.labels) - 1)
 
-    def render_labels(self, base_values: np.ndarray,
-                      group_ids: np.ndarray) -> np.ndarray:
+    def render_labels(self, base_values: np.ndarray, group_ids: np.ndarray) -> np.ndarray:
         """Named groups get their label (type-coerced); '__other__' rows
         keep the base generator's value (tail of the distribution)."""
         out = base_values.astype(object)
@@ -968,8 +1044,13 @@ class _ParentConditioningContext:
     parent row its FK sampled (no rng draw — derived, deterministic)."""
 
     __slots__ = (
-        "labels", "other_idx", "fk_col", "fk_col_name",
-        "parent_group_ids", "keep_idx", "spot_checks",
+        "fk_col",
+        "fk_col_name",
+        "keep_idx",
+        "labels",
+        "other_idx",
+        "parent_group_ids",
+        "spot_checks",
     )
 
     def __init__(
@@ -983,10 +1064,10 @@ class _ParentConditioningContext:
     ) -> None:
         self.labels = labels
         self.other_idx = other_idx
-        self.fk_col = fk_col              # UPPER, for fk_indices lookup
-        self.fk_col_name = fk_col_name    # original case, for masks lookup
+        self.fk_col = fk_col  # UPPER, for fk_indices lookup
+        self.fk_col_name = fk_col_name  # original case, for masks lookup
         self.parent_group_ids = parent_group_ids
-        self.keep_idx = keep_idx          # null-free join array -> orig rows
+        self.keep_idx = keep_idx  # null-free join array -> orig rows
         self.spot_checks: list[tuple[_ColumnPlan, int, str]] = []
 
     def derive_group_ids(
@@ -994,6 +1075,15 @@ class _ParentConditioningContext:
         fk_idx: np.ndarray,
         fk_null_mask: np.ndarray | None,
     ) -> np.ndarray:
+        """Handle derive group ids.
+
+        Args:
+            fk_idx: np.ndarray.
+            fk_null_mask: np.ndarray | None.
+
+        Returns:
+            np.ndarray.
+        """
         row_idx = self.keep_idx[fk_idx] if self.keep_idx is not None else fk_idx
         gids = self.parent_group_ids[row_idx]
         if fk_null_mask is not None:
@@ -1034,8 +1124,12 @@ def _overlay_profile(base: ColumnProfile, gs) -> ColumnProfile:
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _rule_touches_composite(
-    rule, plans_by_upper: dict, table: str, warnings: list[str],
+    rule,
+    plans_by_upper: dict,
+    table: str,
+    warnings: list[str],
 ) -> bool:
     """Ordering rules can't swap values into/out of composite key members."""
     for name in (rule.lower, rule.higher):
@@ -1051,9 +1145,13 @@ def _rule_touches_composite(
 
 def _stub_profile(name: str, data_type: str, total_rows: int) -> ColumnProfile:
     return ColumnProfile(
-        column_name=name, data_type=data_type or "VARCHAR",
-        total_rows=total_rows, null_count=0, null_rate=0.0,
-        distinct_count=total_rows, cardinality_ratio=1.0,
+        column_name=name,
+        data_type=data_type or "VARCHAR",
+        total_rows=total_rows,
+        null_count=0,
+        null_rate=0.0,
+        distinct_count=total_rows,
+        cardinality_ratio=1.0,
     )
 
 

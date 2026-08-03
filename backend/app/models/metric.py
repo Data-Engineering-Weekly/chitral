@@ -1,13 +1,15 @@
-from sqlalchemy import Column, String, Float, DateTime, Text
-from datetime import datetime
 import uuid
+from datetime import datetime
+
+from sqlalchemy import Column, DateTime, Float, String, Text
 
 from app.models.base import Base
 
 
 class Metric(Base):
     """Metric model representing calculated measures"""
-    __tablename__ = 'metrics'
+
+    __tablename__ = "metrics"
 
     id = Column(String, primary_key=True, default=lambda: f"metric-{uuid.uuid4()}")
     name = Column(String, nullable=False, index=True)

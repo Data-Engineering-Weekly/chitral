@@ -5,6 +5,7 @@ Collections map to tables. Schema is a fixed sentinel ("default") because
 MongoDB has no schema namespace. Field metadata is inferred from sampled
 documents (no fixed collection schema).
 """
+
 from __future__ import annotations
 
 from collections import Counter
@@ -18,11 +19,13 @@ from app.connectors.base import BaseConnector, ConnectorError, FieldInfo, TableI
 DEFAULT_SCHEMA = "default"
 _SCHEMA_SAMPLE_SIZE = 100
 
-_SYSTEM_DATABASES = frozenset({
-    "admin",
-    "local",
-    "config",
-})
+_SYSTEM_DATABASES = frozenset(
+    {
+        "admin",
+        "local",
+        "config",
+    }
+)
 
 
 def resolve_mongodb_schema(schema_name: str | None = None) -> str:
@@ -86,6 +89,8 @@ def _merge_types(types: set[str]) -> str:
 
 @dataclass
 class MongoDBConfig:
+    """Mongo Dbconfig."""
+
     uri: str
 
     def connect(self, *, server_selection_timeout_ms: int = 10_000) -> Any:
@@ -125,6 +130,11 @@ class MongoDBConnector(BaseConnector):
         return self._config.connect()
 
     def test_connection(self) -> bool:
+        """Test test connection.
+
+        Returns:
+            bool.
+        """
         client = self._get_client()
         try:
             client.admin.command("ping")
@@ -133,6 +143,11 @@ class MongoDBConnector(BaseConnector):
             client.close()
 
     def list_databases(self) -> list[str]:
+        """List list databases.
+
+        Returns:
+            list[str].
+        """
         client = self._get_client()
         try:
             names = client.list_database_names()
@@ -146,9 +161,26 @@ class MongoDBConnector(BaseConnector):
             client.close()
 
     def list_schemas(self, database: str) -> list[str]:
+        """List list schemas.
+
+        Args:
+            database: str.
+
+        Returns:
+            list[str].
+        """
         return [DEFAULT_SCHEMA]
 
     def list_tables(self, database: str, schema: str) -> list[TableInfo]:
+        """List list tables.
+
+        Args:
+            database: str.
+            schema: str.
+
+        Returns:
+            list[TableInfo].
+        """
         schema = resolve_mongodb_schema(schema)
         client = self._get_client()
         try:
@@ -185,8 +217,21 @@ class MongoDBConnector(BaseConnector):
             client.close()
 
     def describe_table(
-        self, database: str, schema: str, table: str,
+        self,
+        database: str,
+        schema: str,
+        table: str,
     ) -> list[FieldInfo]:
+        """Handle describe table.
+
+        Args:
+            database: str.
+            schema: str.
+            table: str.
+
+        Returns:
+            list[FieldInfo].
+        """
         schema = resolve_mongodb_schema(schema)
         client = self._get_client()
         try:
@@ -258,9 +303,13 @@ class MongoDBConnector(BaseConnector):
 
     def _sample_documents(self, coll: Any, table: str) -> list[dict]:
         try:
-            docs = list(coll.aggregate([
-                {"$sample": {"size": _SCHEMA_SAMPLE_SIZE}},
-            ]))
+            docs = list(
+                coll.aggregate(
+                    [
+                        {"$sample": {"size": _SCHEMA_SAMPLE_SIZE}},
+                    ]
+                )
+            )
         except Exception:
             try:
                 docs = list(coll.find().limit(_SCHEMA_SAMPLE_SIZE))

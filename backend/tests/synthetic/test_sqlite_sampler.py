@@ -2,6 +2,7 @@
 Tests for SQLiteSampler — verifies row sampling from SQLite produces correct
 TableSample objects with proper DataFrame shapes.
 """
+
 from __future__ import annotations
 
 import json
@@ -9,9 +10,9 @@ import sqlite3
 
 import pytest
 
+from app.connectors.snowflake.json_flattener import JsonColumnSchema, JsonFieldInfo
 from app.connectors.sqlite.client import SQLiteConfig
 from app.connectors.sqlite.sampler import SQLiteSampler
-from app.connectors.snowflake.json_flattener import JsonColumnSchema, JsonFieldInfo
 
 
 @pytest.fixture()
@@ -76,10 +77,12 @@ def json_db(tmp_path):
         )
     """)
     for i in range(20):
-        payload = json.dumps({
-            "event_type": ["click", "view", "purchase"][i % 3],
-            "amount": round(10.0 + i * 0.5, 2),
-        })
+        payload = json.dumps(
+            {
+                "event_type": ["click", "view", "purchase"][i % 3],
+                "amount": round(10.0 + i * 0.5, 2),
+            }
+        )
         conn.execute("INSERT INTO events VALUES (?, ?)", (i, payload))
 
     conn.commit()
@@ -115,7 +118,9 @@ class TestSQLiteSampler:
     def test_sample_multiple_tables(self, sample_db):
         sampler = SQLiteSampler(sample_db)
         samples = sampler.sample_tables(
-            "main", "main", ["customers", "orders"],
+            "main",
+            "main",
+            ["customers", "orders"],
         )
 
         assert len(samples) == 2
@@ -135,6 +140,7 @@ class TestSQLiteSampler:
         sampler = SQLiteSampler(config)
 
         from app.connectors.base import ConnectorError
+
         with pytest.raises(ConnectorError, match="no rows"):
             sampler.sample_table("main", "main", "empty_table")
 
@@ -166,7 +172,9 @@ class TestSQLiteSampler:
 
         sampler = SQLiteSampler(json_db)
         sample = sampler.sample_table(
-            "main", "main", "events",
+            "main",
+            "main",
+            "events",
             json_schemas={"data": schema},
         )
 
@@ -182,5 +190,6 @@ class TestSQLiteSampler:
         sampler = SQLiteSampler(config)
 
         from app.connectors.base import ConnectorError
+
         with pytest.raises(ConnectorError):
             sampler.sample_table("main", "main", "orders")

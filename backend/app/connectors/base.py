@@ -10,6 +10,7 @@ Keeping them separate allows mix-and-match:
   e.g. SnowflakeConnector + SnowflakeRelationshipInferrer + ProfileSynthesizer today,
        BigQueryConnector   + BigQueryRelationshipInferrer  + REaLTabSynthesizer tomorrow.
 """
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -28,8 +29,11 @@ if TYPE_CHECKING:
 # Shared data types
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class TableInfo:
+    """Table Info."""
+
     name: str
     schema: str
     database: str
@@ -39,8 +43,10 @@ class TableInfo:
 
 @dataclass
 class FieldInfo:
+    """Field Info."""
+
     name: str
-    data_type: str          # raw warehouse type, e.g. "NUMBER(38,0)"
+    data_type: str  # raw warehouse type, e.g. "NUMBER(38,0)"
     is_nullable: bool
     is_primary_key: bool
     comment: str | None = None
@@ -54,17 +60,20 @@ class FieldInfo:
 
 @dataclass
 class InferredRelationship:
+    """Inferred Relationship."""
+
     source_table: str
     source_column: str
     target_table: str
     target_column: str
-    confidence: float           # 0.0–1.0 based on JOIN frequency
-    sample_query_count: int     # number of distinct queries that produced this JOIN
+    confidence: float  # 0.0–1.0 based on JOIN frequency
+    sample_query_count: int  # number of distinct queries that produced this JOIN
 
 
 # ---------------------------------------------------------------------------
 # ConnectorError — wrap all warehouse errors before reaching the API layer
 # ---------------------------------------------------------------------------
+
 
 class ConnectorError(Exception):
     """Raised by connector implementations for errors that should reach the user."""
@@ -78,6 +87,7 @@ class ConnectorError(Exception):
 # ---------------------------------------------------------------------------
 # BaseConnector — schema introspection
 # ---------------------------------------------------------------------------
+
 
 class BaseConnector(ABC):
     """Read-only schema introspection. Never executes user queries."""
@@ -111,6 +121,7 @@ class BaseConnector(ABC):
 # ---------------------------------------------------------------------------
 # BaseRelationshipInferrer — query log analysis
 # ---------------------------------------------------------------------------
+
 
 class BaseRelationshipInferrer(ABC):
     """
@@ -152,6 +163,7 @@ class BaseRelationshipInferrer(ABC):
 # BaseProfiler — aggregate profiling (shared concurrent wrapper)
 # ---------------------------------------------------------------------------
 
+
 class BaseProfiler:
     """Provides concurrent ``profile_tables`` from single-table ``profile_table``.
 
@@ -167,7 +179,19 @@ class BaseProfiler:
         table: str,
         column_types: dict[str, str] | None = None,
         discriminator_column: str | None = None,
-    ) -> "TableProfile":
+    ) -> TableProfile:
+        """Profile profile table.
+
+        Args:
+            database: str.
+            schema: str.
+            table: str.
+            column_types: dict[str, str] | None.
+            discriminator_column: str | None.
+
+        Returns:
+            'TableProfile'.
+        """
         raise NotImplementedError
 
     def profile_tables(
@@ -177,13 +201,27 @@ class BaseProfiler:
         table_names: list[str],
         column_types_map: dict[str, dict[str, str]] | None = None,
         discriminator_map: dict[str, str] | None = None,
-    ) -> "list[TableProfile]":
+    ) -> list[TableProfile]:
+        """Profile profile tables.
+
+        Args:
+            database: str.
+            schema: str.
+            table_names: list[str].
+            column_types_map: dict[str, dict[str, str]] | None.
+            discriminator_map: dict[str, str] | None.
+
+        Returns:
+            'list[TableProfile]'.
+        """
         column_types_map = column_types_map or {}
         discriminator_map = discriminator_map or {}
         if len(table_names) <= 1:
             return [
                 self.profile_table(
-                    database=database, schema=schema, table=table,
+                    database=database,
+                    schema=schema,
+                    table=table,
                     column_types=column_types_map.get(table),
                     discriminator_column=discriminator_map.get(table),
                 )
@@ -197,13 +235,15 @@ class BaseProfiler:
             future_to_table = {
                 pool.submit(
                     self.profile_table,
-                    database=database, schema=schema, table=table,
+                    database=database,
+                    schema=schema,
+                    table=table,
                     column_types=column_types_map.get(table),
                     discriminator_column=discriminator_map.get(table),
                 ): table
                 for table in table_names
             }
-            results: dict[str, "TableProfile"] = {}
+            results: dict[str, TableProfile] = {}
             for future in as_completed(future_to_table):
                 table = future_to_table[future]
                 results[table] = future.result()
@@ -214,8 +254,8 @@ class BaseProfiler:
         self,
         database: str,
         schema: str,
-        rel_specs: "list[tuple[str, str, str, str]]",
-    ) -> "list[RelationshipProfile]":
+        rel_specs: list[tuple[str, str, str, str]],
+    ) -> list[RelationshipProfile]:
         """Profile FK fan-out distributions for the given relationships.
 
         Each spec is ``(parent_table, parent_column, child_table, child_column)``.
@@ -228,9 +268,9 @@ class BaseProfiler:
         self,
         database: str,
         schema: str,
-        specs: "list[tuple[str, str, str, str, str]]",
-        table_profiles: "dict[str, Any] | None" = None,
-    ) -> "list[Any]":
+        specs: list[tuple[str, str, str, str, str]],
+        table_profiles: dict[str, Any] | None = None,
+    ) -> list[Any]:
         """Cross-table conditioning: child column stats bucketed by a PARENT
         attribute over the join. Each spec is ``(parent_table,
         parent_key_col, conditioning_col, child_table, child_fk_col)``.
@@ -242,6 +282,7 @@ class BaseProfiler:
 # ---------------------------------------------------------------------------
 # ProfileProvider — pluggable source of profiling statistics
 # ---------------------------------------------------------------------------
+
 
 class ProfileProvider(ABC):
     """Abstract source of table/relationship profiles for synthesis.
@@ -263,7 +304,7 @@ class ProfileProvider(ABC):
         table_names: list[str],
         column_types_map: dict[str, dict[str, str]] | None = None,
         discriminator_map: dict[str, str] | None = None,
-    ) -> "list[TableProfile]":
+    ) -> list[TableProfile]:
         """Return one TableProfile per requested table, in request order.
 
         discriminator_map (table -> column) requests per-group conditional
@@ -276,8 +317,8 @@ class ProfileProvider(ABC):
         self,
         database: str,
         schema: str,
-        rel_specs: "list[tuple[str, str, str, str]]",
-    ) -> "list[RelationshipProfile]":
+        rel_specs: list[tuple[str, str, str, str]],
+    ) -> list[RelationshipProfile]:
         """Return fan-out profiles for ``(parent_table, parent_col, child_table, child_col)`` specs.
 
         May return fewer entries than specs (or an empty list) when fan-out
@@ -289,9 +330,9 @@ class ProfileProvider(ABC):
         self,
         database: str,
         schema: str,
-        specs: "list[tuple[str, str, str, str, str]]",
-        table_profiles: "dict[str, TableProfile] | None" = None,
-    ) -> "list[Any]":
+        specs: list[tuple[str, str, str, str, str]],
+        table_profiles: dict[str, TableProfile] | None = None,
+    ) -> list[Any]:
         """Cross-table conditioning profiles (ConditionedChildProfile).
 
         Each spec is ``(parent_table, parent_key_col, conditioning_col,
@@ -315,7 +356,19 @@ class ConnectorProfileProvider(ProfileProvider):
         table_names: list[str],
         column_types_map: dict[str, dict[str, str]] | None = None,
         discriminator_map: dict[str, str] | None = None,
-    ) -> "list[TableProfile]":
+    ) -> list[TableProfile]:
+        """Return get table profiles.
+
+        Args:
+            database: str.
+            schema: str.
+            table_names: list[str].
+            column_types_map: dict[str, dict[str, str]] | None.
+            discriminator_map: dict[str, str] | None.
+
+        Returns:
+            'list[TableProfile]'.
+        """
         return self._profiler.profile_tables(
             database=database,
             schema=schema,
@@ -328,13 +381,25 @@ class ConnectorProfileProvider(ProfileProvider):
         self,
         database: str,
         schema: str,
-        rel_specs: "list[tuple[str, str, str, str]]",
-    ) -> "list[RelationshipProfile]":
+        rel_specs: list[tuple[str, str, str, str]],
+    ) -> list[RelationshipProfile]:
+        """Return get relationship profiles.
+
+        Args:
+            database: str.
+            schema: str.
+            rel_specs: 'list[tuple[str, str, str, str]]'.
+
+        Returns:
+            'list[RelationshipProfile]'.
+        """
         if not rel_specs:
             return []
         try:
             return self._profiler.profile_relationships(
-                database=database, schema=schema, rel_specs=rel_specs,
+                database=database,
+                schema=schema,
+                rel_specs=rel_specs,
             )
         except NotImplementedError:
             return []
@@ -343,14 +408,27 @@ class ConnectorProfileProvider(ProfileProvider):
         self,
         database: str,
         schema: str,
-        specs: "list[tuple[str, str, str, str, str]]",
-        table_profiles: "dict[str, TableProfile] | None" = None,
-    ) -> "list[Any]":
+        specs: list[tuple[str, str, str, str, str]],
+        table_profiles: dict[str, TableProfile] | None = None,
+    ) -> list[Any]:
+        """Return get conditioned child profiles.
+
+        Args:
+            database: str.
+            schema: str.
+            specs: 'list[tuple[str, str, str, str, str]]'.
+            table_profiles: 'dict[str, TableProfile] | None'.
+
+        Returns:
+            'list[Any]'.
+        """
         if not specs:
             return []
         try:
             return self._profiler.profile_conditioned_children(
-                database=database, schema=schema, specs=specs,
+                database=database,
+                schema=schema,
+                specs=specs,
                 table_profiles=table_profiles,
             )
         except NotImplementedError:
@@ -361,17 +439,20 @@ class ConnectorProfileProvider(ProfileProvider):
 # SynthesisResult — shared output type
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class SynthesisResult:
     """Output from a synthesizer's ``generate()`` method."""
-    tables: dict[str, pd.DataFrame]        # table_name → generated synthetic DataFrame
-    quality_score: float                    # 0–100, from quality evaluation
+
+    tables: dict[str, pd.DataFrame]  # table_name → generated synthetic DataFrame
+    quality_score: float  # 0–100, from quality evaluation
     diagnostic_warnings: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
 # BaseSynthesizer — synthetic data generation
 # ---------------------------------------------------------------------------
+
 
 class BaseSynthesizer(ABC):
     """Abstract interface for multi-table synthetic data generators.

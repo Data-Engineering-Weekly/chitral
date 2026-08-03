@@ -7,6 +7,7 @@ present in the sink with the same name are REPLACED; the UI states this.
 Sink failures never destroy the artifacts: callers keep the download
 available and surface the failure as a job warning.
 """
+
 from __future__ import annotations
 
 import logging
@@ -43,7 +44,7 @@ def _snowflake_type(field_type: pa.DataType) -> str:
 def _batch_rows(batch: pa.RecordBatch) -> list[tuple]:
     """Arrow batch → list of row tuples with python scalars."""
     columns = [col.to_pylist() for col in batch.columns]
-    return list(zip(*columns)) if columns else []
+    return list(zip(*columns, strict=False)) if columns else []
 
 
 def _artifact_files(artifact_dir: str, table_names: list[str]) -> list[tuple[str, Path]]:
@@ -72,9 +73,7 @@ def write_artifacts_to_sqlite(
         for name, path in _artifact_files(artifact_dir, table_names):
             pf = pq.ParquetFile(path)
             schema = pf.schema_arrow
-            cols = ", ".join(
-                f'"{f.name}" {_sqlite_type(f.type)}' for f in schema
-            )
+            cols = ", ".join(f'"{f.name}" {_sqlite_type(f.type)}' for f in schema)
             conn.execute(f'DROP TABLE IF EXISTS "{name}"')
             conn.execute(f'CREATE TABLE "{name}" ({cols})')
             placeholders = ", ".join("?" for _ in schema)
@@ -92,7 +91,7 @@ def write_artifacts_to_sqlite(
 
 def write_artifacts_to_snowflake(
     artifact_dir: str,
-    config: Any,                # SnowflakeConfig
+    config: Any,  # SnowflakeConfig
     database: str,
     schema: str,
     table_names: list[str],
@@ -106,7 +105,7 @@ def write_artifacts_to_snowflake(
     from app.connectors.snowflake.client import SnowflakeConnector
 
     connector = SnowflakeConnector(config)
-    conn = connector._get_connection()  # noqa: SLF001 — internal writer
+    conn = connector._get_connection()
     written = 0
     try:
         cursor = conn.cursor()
@@ -114,12 +113,10 @@ def write_artifacts_to_snowflake(
             pf = pq.ParquetFile(path)
             schema_arrow = pf.schema_arrow
             fqn = f'"{database}"."{schema}"."{name}"'
-            cols = ", ".join(
-                f'"{f.name}" {_snowflake_type(f.type)}' for f in schema_arrow
-            )
+            cols = ", ".join(f'"{f.name}" {_snowflake_type(f.type)}' for f in schema_arrow)
             cursor.execute(f"CREATE OR REPLACE TABLE {fqn} ({cols})")
             placeholders = ", ".join("%s" for _ in schema_arrow)
-            insert = f"INSERT INTO {fqn} VALUES ({placeholders})"  # noqa: S608
+            insert = f"INSERT INTO {fqn} VALUES ({placeholders})"
             for batch in pf.iter_batches(batch_size=10_000):
                 rows = _batch_rows(batch)
                 if rows:

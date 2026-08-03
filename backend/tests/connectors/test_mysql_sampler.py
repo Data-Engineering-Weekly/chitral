@@ -1,4 +1,5 @@
 """Integration tests for MySQLSampler against a live MySQL database."""
+
 from __future__ import annotations
 
 import json
@@ -36,7 +37,6 @@ def mysql_config(mysql_url: str | None) -> MySQLConfig:
 @pytest.fixture()
 def seeded_sample_db(mysql_config: MySQLConfig):
     conn = mysql_config.connect()
-    schema = mysql_config.database
     try:
         with conn.cursor() as cur:
             cur.execute("SET FOREIGN_KEY_CHECKS = 0")
@@ -104,10 +104,12 @@ def json_sample_db(mysql_config: MySQLConfig):
                 )
             """)
             for i in range(20):
-                payload = json.dumps({
-                    "event_type": ["click", "view", "purchase"][i % 3],
-                    "amount": round(10.0 + i * 0.5, 2),
-                })
+                payload = json.dumps(
+                    {
+                        "event_type": ["click", "view", "purchase"][i % 3],
+                        "amount": round(10.0 + i * 0.5, 2),
+                    }
+                )
                 cur.execute("INSERT INTO events (data) VALUES (%s)", (payload,))
         conn.commit()
         yield mysql_config
@@ -120,12 +122,13 @@ def json_sample_db(mysql_config: MySQLConfig):
 
 @pytest.mark.integration
 class TestMySQLSamplerIntegration:
-
     def test_sample_single_table(self, seeded_sample_db: MySQLConfig):
         sampler = MySQLSampler(seeded_sample_db)
         schema = seeded_sample_db.database
         sample = sampler.sample_table(
-            seeded_sample_db.database, schema, "customers",
+            seeded_sample_db.database,
+            schema,
+            "customers",
         )
         assert sample.table_name == "customers"
         assert sample.schema_name == schema
@@ -136,7 +139,10 @@ class TestMySQLSamplerIntegration:
         sampler = MySQLSampler(seeded_sample_db)
         schema = seeded_sample_db.database
         sample = sampler.sample_table(
-            seeded_sample_db.database, schema, "orders", max_rows=3,
+            seeded_sample_db.database,
+            schema,
+            "orders",
+            max_rows=3,
         )
         assert len(sample.data) == 3
 
@@ -144,7 +150,9 @@ class TestMySQLSamplerIntegration:
         sampler = MySQLSampler(seeded_sample_db)
         schema = seeded_sample_db.database
         samples = sampler.sample_tables(
-            seeded_sample_db.database, schema, ["customers", "orders"],
+            seeded_sample_db.database,
+            schema,
+            ["customers", "orders"],
         )
         assert len(samples) == 2
         assert samples[0].table_name == "customers"
@@ -196,7 +204,9 @@ class TestMySQLSamplerIntegration:
         sampler = MySQLSampler(json_sample_db)
         db_schema = json_sample_db.database
         sample = sampler.sample_table(
-            json_sample_db.database, db_schema, "events",
+            json_sample_db.database,
+            db_schema,
+            "events",
             json_schemas={"data": schema_def},
         )
         assert "data" in sample.data.columns

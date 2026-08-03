@@ -1,4 +1,5 @@
 """Additive-column migration for pre-existing SQLite app databases."""
+
 from __future__ import annotations
 
 import sqlite3
@@ -37,7 +38,6 @@ def _columns(engine, table: str) -> set[str]:
 
 
 class TestAdditiveMigration:
-
     def test_adds_missing_columns_and_preserves_data(self, tmp_path):
         db = str(tmp_path / "old.db")
         _old_schema_db(db)
@@ -46,13 +46,17 @@ class TestAdditiveMigration:
         _ensure_additive_columns(engine)
 
         assert "synthesis_config" in _columns(engine, "datasets")
+        assert "datasource_id" in _columns(engine, "datasets")
         assert "correlated_fanout" in _columns(engine, "relationships")
         with engine.connect() as conn:
-            row = conn.execute(text(
-                "SELECT name, synthesis_config FROM datasets WHERE id='d1'",
-            )).fetchone()
+            row = conn.execute(
+                text(
+                    "SELECT name, synthesis_config, datasource_id FROM datasets WHERE id='d1'",
+                )
+            ).fetchone()
         assert row[0] == "users"
         assert row[1] is None
+        assert row[2] is None
 
     def test_idempotent(self, tmp_path):
         db = str(tmp_path / "old.db")
