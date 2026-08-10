@@ -348,7 +348,7 @@ cd backend && uv run run.py
 cd frontend && npm run dev
 ```
 
-The frontend dev server proxies API calls to the backend automatically via the Vite config.
+The frontend calls the backend API directly at `http://localhost:8000` by default (override with `VITE_API_URL` in `frontend/.env`). Ensure the backend is running and that `CORS_ORIGINS` includes your frontend origin.
 
 ---
 
@@ -422,6 +422,15 @@ cd frontend && npm run test:unit
 ### End-to-end browser tests (Playwright)
 
 Playwright auto-starts backend + frontend dev servers (see `frontend/playwright.config.ts`).
+
+**Marketing seed database (required):** Several specs (`datasources.spec.ts`, `synthesis-panel.spec.ts`, and others) read `data/marketing_seed.db`, which is gitignored. Generate it once before running E2E:
+
+```bash
+cd backend
+uv run python scripts/seed_marketing.py --source-only
+```
+
+This writes `data/marketing_seed.db` at the repo root. Omit `--source-only` if you also want the script to reset canvas metadata in the app DB.
 
 ```bash
 make test:e2e

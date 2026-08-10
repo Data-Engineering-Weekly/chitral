@@ -116,7 +116,7 @@ Do **not** set `["*"]` on a networked deployment without auth.
 |---------|---------|
 | `make install` | Backend + frontend deps |
 | `make test` | Backend unit tests (`uv run pytest`) |
-| `make lint` | Frontend ESLint |
+| `make lint` | Backend ruff + frontend ESLint |
 | `make build` | Frontend production build |
 | `make test:e2e` | Playwright browser tests |
 | `make test-db-up` | Start Docker test DBs |
