@@ -4,8 +4,6 @@ import toast from 'react-hot-toast';
 import { useContextMenuStore } from '../stores/contextMenuStore';
 import { useFocusMode } from './useFocusMode';
 
-const API_URL = 'http://localhost:8000/api';
-
 export function useNodeActions() {
     const { nodeId, nodeType, closeMenu } = useContextMenuStore();
     const { setNodes, setEdges } = useReactFlow();
@@ -69,17 +67,8 @@ export function useNodeActions() {
                 break;
 
             case 'duplicate':
-                try {
-                    const res = await fetch(`${API_URL}/datasets/${nodeId}/duplicate`, {
-                        method: 'POST',
-                    });
-                    if (!res.ok) throw new Error('Failed to duplicate');
-                    const newDataset = await res.json();
-                    toast.success(`Duplicated as ${newDataset.name}`);
-                    // TODO: Add new node to canvas
-                } catch {
-                    toast.error('Failed to duplicate dataset');
-                }
+                // TODO: Open DuplicateDatasetModal (POST /api/datasets/{id}/duplicate not implemented)
+                toast('Duplicate dataset - Coming soon');
                 break;
 
             case 'pin':
@@ -118,17 +107,8 @@ export function useNodeActions() {
                 break;
 
             case 'clone-metric':
-                try {
-                    const res = await fetch(`${API_URL}/metrics/${nodeId}/clone`, {
-                        method: 'POST',
-                    });
-                    if (!res.ok) throw new Error('Failed to clone');
-                    const newMetric = await res.json();
-                    toast.success(`Cloned as ${newMetric.name}`);
-                    // TODO: Add new node to canvas
-                } catch {
-                    toast.error('Failed to clone metric');
-                }
+                // TODO: Open CloneMetricModal (POST /api/metrics/{id}/clone not implemented)
+                toast('Clone Metric - Coming soon');
                 break;
 
             default:
