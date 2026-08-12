@@ -29,7 +29,7 @@ test.describe('Synthesis Panel – simplified flow', () => {
     sourceId = await createSource(request, sourceName);
 
     await page.goto('/');
-    await expect(page.getByText('SynthLayer')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Chitral')).toBeVisible({ timeout: 10_000 });
     await page.getByText('Synthesize', { exact: true }).click();
     await expect(page.getByText('Generate Synthetic Data').first()).toBeVisible();
   });
@@ -52,18 +52,14 @@ test.describe('Synthesis Panel – simplified flow', () => {
     await expect(generate).toBeEnabled();
   });
 
-  test('three-table cap disables remaining checkboxes', async ({ page }) => {
+  test('server resource policy replaces the legacy three-table cap', async ({ page }) => {
     await page.getByTestId('datasource-select').selectOption(sourceId);
 
     const checkboxes = page.locator('input[type="checkbox"]');
     for (let i = 0; i < 3; i++) {
       await checkboxes.nth(i).check();
     }
-    await expect(page.getByTestId('table-counter')).toHaveText('3/3 selected');
-    await expect(checkboxes.nth(3)).toBeDisabled();
-
-    // unchecking frees a slot
-    await checkboxes.nth(0).uncheck();
+    await expect(page.getByTestId('table-counter')).toHaveText('3/50 selected');
     await expect(checkboxes.nth(3)).toBeEnabled();
   });
 
@@ -80,7 +76,7 @@ test.describe('Synthesis Panel – simplified flow', () => {
     await expect(rows).toHaveCount(1);
     // the single remaining row is the customers table
     await rows.first().check();
-    await expect(page.getByTestId('table-counter')).toHaveText('1/3 selected');
+    await expect(page.getByTestId('table-counter')).toHaveText('1/50 selected');
   });
 
   test('seed knobs live under the Advanced disclosure', async ({ page }) => {

@@ -1,4 +1,4 @@
-"""Canonical SynthLayer type classification constants.
+"""Canonical Chitral type classification constants.
 
 Centralized here so that profiler, synthesizer, and connector modules share
 a single source of truth.  Import sets and helper functions from this module
@@ -44,6 +44,16 @@ JSON_TYPES: frozenset[str] = frozenset(
         "VARIANT",
         "OBJECT",
         "ARRAY",
+    }
+)
+
+STRING_TYPES: frozenset[str] = frozenset(
+    {
+        "CHAR",
+        "CHARACTER",
+        "STRING",
+        "TEXT",
+        "VARCHAR",
     }
 )
 
@@ -99,3 +109,8 @@ def is_json(data_type: str) -> bool:
         bool.
     """
     return base_type(data_type) in JSON_TYPES
+
+
+def is_string(data_type: str) -> bool:
+    """Return whether a connector-normalized type is textual."""
+    return base_type(data_type) in STRING_TYPES

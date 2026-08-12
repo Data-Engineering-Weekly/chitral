@@ -14,7 +14,7 @@ When invoked:
 5. **Clean up test data from the database.** After the build succeeds, run the following to remove any stale test-generated rows while keeping the `events` and `user_props` datasets:
 
 ```bash
-sqlite3 backend/synthlayer.db "
+sqlite3 backend/chitral.db "
 DELETE FROM relationships WHERE source_id NOT IN (SELECT id FROM datasets WHERE name IN ('events', 'user_props')) OR target_id NOT IN (SELECT id FROM datasets WHERE name IN ('events', 'user_props'));
 DELETE FROM fields WHERE dataset_id NOT IN (SELECT id FROM datasets WHERE name IN ('events', 'user_props'));
 DELETE FROM audit_log WHERE entity_type = 'dataset' AND entity_id NOT IN (SELECT id FROM datasets WHERE name IN ('events', 'user_props'));

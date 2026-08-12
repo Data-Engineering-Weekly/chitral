@@ -1,6 +1,6 @@
-# SynthLayer — C4 Container (C2) Architecture
+# Chitral — C4 Container (C2) Architecture
 # Branch: scale_data
-# Render: d2 synthlayer_c2_container.d2 synthlayer_c2_container.svg
+# Render: d2 chitral_c2_container.d2 chitral_c2_container.svg
 
 vars: {
   d2-config: {
@@ -53,7 +53,7 @@ classes: {
   }
 }
 
-title: SynthLayer — Container Diagram (C4 / C2)  •  branch: scale_data {
+title: Chitral — Container Diagram (C4 / C2)  •  branch: scale_data {
   shape: text
   near: top-center
   style.font-size: 26
@@ -72,7 +72,7 @@ admin: Platform Admin {
 }
 
 # ---------- System boundary ----------
-synthlayer: SynthLayer System {
+chitral: Chitral System {
   class: boundary
 
   frontend: Frontend SPA {
@@ -118,7 +118,7 @@ synthlayer: SynthLayer System {
 
   metadb: Metadata DB {
     class: datastore
-    tooltip: SQLite synthlayer.db — datasets, fields, metrics, relationships, data_sources, audit_log
+    tooltip: SQLite chitral.db — datasets, fields, metrics, relationships, data_sources, audit_log
   }
 
   artifacts: Job Artifacts {
@@ -147,41 +147,41 @@ openai: OpenAI API {
 }
 
 # ---------- Relationships ----------
-analyst -> synthlayer.frontend: Uses (HTTPS) {
+analyst -> chitral.frontend: Uses (HTTPS) {
   style.bold: true
 }
-admin -> synthlayer.frontend: Manages connections (HTTPS)
+admin -> chitral.frontend: Manages connections (HTTPS)
 
-synthlayer.frontend -> synthlayer.backend.api: REST / JSON (fetch) {
+chitral.frontend -> chitral.backend.api: REST / JSON (fetch) {
   style.stroke: "#1565C0"
   style.stroke-width: 2
 }
 
-synthlayer.backend.api -> synthlayer.metadb: Read / write (SQLAlchemy ORM)
-synthlayer.backend.api -> synthlayer.backend.engine: POST /synthetic/generate -> 202 {
+chitral.backend.api -> chitral.metadb: Read / write (SQLAlchemy ORM)
+chitral.backend.api -> chitral.backend.engine: POST /synthetic/generate -> 202 {
   style.stroke: "#EF6C00"
 }
-synthlayer.backend.api -> synthlayer.backend.jobstore: Register / poll job status
-synthlayer.backend.engine -> synthlayer.backend.jobstore: Update progress
-synthlayer.backend.engine -> synthlayer.backend.cnx: Profile / sample / write
-synthlayer.backend.engine -> synthlayer.artifacts: Write Parquet / CSV
-synthlayer.backend.api -> synthlayer.artifacts: Stream ZIP download
+chitral.backend.api -> chitral.backend.jobstore: Register / poll job status
+chitral.backend.engine -> chitral.backend.jobstore: Update progress
+chitral.backend.engine -> chitral.backend.cnx: Profile / sample / write
+chitral.backend.engine -> chitral.artifacts: Write Parquet / CSV
+chitral.backend.api -> chitral.artifacts: Stream ZIP download
 
-synthlayer.backend.cnx -> snowflake: Introspect / profile / sample (read) {
+chitral.backend.cnx -> snowflake: Introspect / profile / sample (read) {
   style.stroke: "#7B1FA2"
 }
-synthlayer.backend.cnx -> sqlite_src: Introspect / profile (read) {
+chitral.backend.cnx -> sqlite_src: Introspect / profile (read) {
   style.stroke: "#7B1FA2"
 }
-synthlayer.backend.engine -> snowflake: Write-back synthetic tables (sink) {
-  style.stroke: "#7B1FA2"
-  style.stroke-dash: 4
-}
-synthlayer.backend.engine -> sqlite_src: Write-back synthetic tables (sink) {
+chitral.backend.engine -> snowflake: Write-back synthetic tables (sink) {
   style.stroke: "#7B1FA2"
   style.stroke-dash: 4
 }
-synthlayer.backend.engine -> openai: Generate JSON columns (opt-in, HTTPS) {
+chitral.backend.engine -> sqlite_src: Write-back synthetic tables (sink) {
+  style.stroke: "#7B1FA2"
+  style.stroke-dash: 4
+}
+chitral.backend.engine -> openai: Generate JSON columns (opt-in, HTTPS) {
   style.stroke: "#7B1FA2"
   style.stroke-dash: 4
 }

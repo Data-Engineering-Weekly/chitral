@@ -5,7 +5,7 @@ isolated_client: FastAPI TestClient bound to a THROWAWAY SQLite database.
 The app creates its engine at import time from settings.database_url, so
 env-var tricks (DATABASE_URL=... inside a fixture) silently fail whenever
 app.core.database was imported earlier in the pytest process — API tests
-then write into the developer's real synthlayer.db, polluting the canvas
+then write into the developer's real chitral.db, polluting the canvas
 with duplicate test datasets. This fixture rebinds the module engine and
 SessionLocal explicitly, and restores them afterwards.
 """

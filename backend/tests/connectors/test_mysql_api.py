@@ -21,7 +21,7 @@ def mysql_creds() -> dict:
     from urllib.parse import urlparse
 
     parsed = urlparse(url)
-    db = (parsed.path or "/synthlayer_test").lstrip("/")
+    db = (parsed.path or "/chitral_test").lstrip("/")
     return {
         "connector_type": "mysql",
         "host": parsed.hostname or "localhost",

@@ -3,6 +3,7 @@ import { useReactFlow } from '@xyflow/react';
 import toast from 'react-hot-toast';
 import { useContextMenuStore } from '../stores/contextMenuStore';
 import { useFocusMode } from './useFocusMode';
+import type { DatasetResponse } from '../types/api';
 
 export function useNodeActions() {
     const { nodeId, nodeType, closeMenu } = useContextMenuStore();
@@ -130,9 +131,29 @@ export function useNodeActions() {
         deleteNodeIdRef.current = null;
     };
 
-    const handleEditSuccess = () => {
-        // Refresh the node data (could fetch from API or update locally)
-        // For now, just close the modal - the node will refresh on next load
+    const handleEditSuccess = (dataset: DatasetResponse | null) => {
+        if (dataset === null) return;
+        setNodes((nodes) => nodes.map((node) => (
+            node.id === dataset.id
+                ? {
+                    ...node,
+                    data: {
+                        ...node.data,
+                        label: dataset.name,
+                        description: dataset.description,
+                        owner: dataset.owner,
+                        aiInstructions: dataset.ai_instructions ?? null,
+                        synthesisConfig: dataset.synthesis_config ?? null,
+                        columns: dataset.fields.map((field) => ({
+                            name: field.name,
+                            type: field.data_type,
+                            isKey: field.is_primary_key,
+                            aiSynonyms: field.ai_synonyms,
+                        })),
+                    },
+                }
+                : node
+        )));
     };
 
     return {

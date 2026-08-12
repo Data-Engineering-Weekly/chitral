@@ -34,7 +34,7 @@ def resolve_mongodb_schema(schema_name: str | None = None) -> str:
 
 
 def map_bson_type(value: Any) -> str:
-    """Map a Python/BSON runtime value to a SynthLayer canonical type."""
+    """Map a Python/BSON runtime value to a Chitral canonical type."""
     if value is None:
         return "VARCHAR"
     type_name = type(value).__name__

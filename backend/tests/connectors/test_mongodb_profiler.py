@@ -23,7 +23,7 @@ def mongodb_config() -> MongoDBConfig:
 @pytest.fixture()
 def seeded_profiler_db(mongodb_config: MongoDBConfig):
     client = mongodb_config.connect()
-    db = client["synthlayer_test"]
+    db = client["chitral_test"]
     try:
         db.drop_collection("users")
         db.drop_collection("orders")
@@ -72,7 +72,7 @@ class TestMongoDBProfilerIntegration:
     def test_profile_users_table(self, seeded_profiler_db: MongoDBConfig):
         profiler = MongoDBProfiler(seeded_profiler_db)
         profile = profiler.profile_table(
-            "synthlayer_test",
+            "chitral_test",
             DEFAULT_SCHEMA,
             "users",
         )
@@ -89,7 +89,7 @@ class TestMongoDBProfilerIntegration:
     ):
         profiler = MongoDBProfiler(seeded_profiler_db)
         profile = profiler.profile_table(
-            "synthlayer_test",
+            "chitral_test",
             DEFAULT_SCHEMA,
             "orders",
         )
@@ -114,7 +114,7 @@ class TestMongoDBProfilerIntegration:
         profiler = MongoDBProfiler(seeded_profiler_db)
         with pytest.raises(Exception, match="not found"):
             profiler.profile_table(
-                "synthlayer_test",
+                "chitral_test",
                 DEFAULT_SCHEMA,
                 "no_such_collection",
             )
@@ -122,7 +122,7 @@ class TestMongoDBProfilerIntegration:
     def test_boolean_true_rate(self, seeded_profiler_db: MongoDBConfig):
         profiler = MongoDBProfiler(seeded_profiler_db)
         profile = profiler.profile_table(
-            "synthlayer_test",
+            "chitral_test",
             DEFAULT_SCHEMA,
             "users",
             column_types={"is_active": "BOOLEAN"},
@@ -134,7 +134,7 @@ class TestMongoDBProfilerIntegration:
     def test_datetime_quantiles(self, seeded_profiler_db: MongoDBConfig):
         profiler = MongoDBProfiler(seeded_profiler_db)
         profile = profiler.profile_table(
-            "synthlayer_test",
+            "chitral_test",
             DEFAULT_SCHEMA,
             "users",
             column_types={"signup_date": "TIMESTAMP"},
@@ -148,7 +148,7 @@ class TestMongoDBProfilerIntegration:
     def test_generation_hints_derived(self, seeded_profiler_db: MongoDBConfig):
         profiler = MongoDBProfiler(seeded_profiler_db)
         profile = profiler.profile_table(
-            "synthlayer_test",
+            "chitral_test",
             DEFAULT_SCHEMA,
             "users",
             column_types={"_id": "INTEGER"},
@@ -162,7 +162,7 @@ class TestMongoDBProfilerIntegration:
         profiler = MongoDBProfiler(seeded_profiler_db)
         assert (
             profiler.profile_relationships(
-                "synthlayer_test",
+                "chitral_test",
                 DEFAULT_SCHEMA,
                 [("users", "_id", "orders", "user_id")],
             )

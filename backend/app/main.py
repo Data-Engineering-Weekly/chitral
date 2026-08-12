@@ -1,19 +1,34 @@
 """
-SynthLayer Semantic Layer API
+Chitral Semantic Layer API
 Main FastAPI application with modular router architecture
 """
 
 import logging
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api import connectors, datasets, datasources, metrics, relationships, synthetic
+from app.api import (
+    capabilities,
+    connectors,
+    datasets,
+    datasources,
+    generation_specs,
+    metrics,
+    relationships,
+    synthetic,
+)
+from app.api.generation_specs import GenerationSpecAPIError
 from app.core.config import settings
 from app.core.database import get_db, init_db
+from app.core.jobs import job_store
 from app.crud import crud
 from app.models import Relationship
 from app.schemas import (
@@ -36,6 +51,11 @@ async def lifespan(app: FastAPI):
         app: FastAPI.
     """
     init_db()
+    reconciled = job_store.reconcile_incomplete(
+        stale_before=datetime.now(UTC) - timedelta(seconds=settings.generation_worker_lease_seconds)
+    )
+    if reconciled:
+        logger.warning("Reconciled %d stale generation execution(s).", reconciled)
     print(f"🚀 {settings.app_name} v{settings.app_version} started successfully")
     yield
 
@@ -64,6 +84,54 @@ app.include_router(relationships.router, prefix=settings.api_prefix)
 app.include_router(connectors.router, prefix=settings.api_prefix)
 app.include_router(synthetic.router, prefix=settings.api_prefix)
 app.include_router(datasources.router, prefix=settings.api_prefix)
+app.include_router(generation_specs.router, prefix=settings.api_prefix)
+app.include_router(capabilities.router, prefix=settings.api_prefix)
+
+
+@app.exception_handler(GenerationSpecAPIError)
+async def generation_spec_error_handler(
+    _request: Request,
+    exc: GenerationSpecAPIError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "code": exc.code,
+            "message": exc.message,
+            "path": exc.path,
+            "details": jsonable_encoder(exc.details),
+        },
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error_handler(
+    request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    if request.url.path.startswith(f"{settings.api_prefix}/generation-specs"):
+        errors = sorted(
+            (
+                {
+                    "path": ".".join(str(item) for item in error["loc"]),
+                    "message": error["msg"],
+                    "type": error["type"],
+                }
+                for error in exc.errors()
+            ),
+            key=lambda item: (item["path"], item["type"], item["message"]),
+        )
+        return JSONResponse(
+            status_code=422,
+            content={
+                "code": "REQUEST_VALIDATION_ERROR",
+                "message": "Request validation failed.",
+                "path": errors[0]["path"] if errors else "",
+                "details": {"errors": errors},
+            },
+        )
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(exc.errors())})
+
 
 # ==================== Health & Export Endpoints ====================
 
@@ -266,7 +334,9 @@ async def save_spec_legacy(data: dict, db: Session = Depends(get_db)):
                     dataset_type = "dimension"  # Normalize 'table' and other legacy values
 
                 if node_id in existing_dataset_ids:
-                    # Update existing dataset
+                    # Existing field definitions are owned by the dataset API.
+                    # The debounced canvas snapshot can be stale while an edit
+                    # modal PATCH is in flight, so it must never replace fields.
                     update_data = DatasetUpdate(
                         name=node_data.get("label"),
                         type=dataset_type,
@@ -274,7 +344,6 @@ async def save_spec_legacy(data: dict, db: Session = Depends(get_db)):
                         owner=node_data.get("owner"),
                         ai_instructions=node_data.get("aiInstructions"),
                         ai_synonyms=node_data.get("aiSynonyms", []),
-                        fields=fields,
                         position_x=position.get("x", 0),
                         position_y=position.get("y", 0),
                     )

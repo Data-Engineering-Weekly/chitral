@@ -50,7 +50,7 @@ class TestMongoDBInferrerIntegration:
     def test_live_infer_still_empty(self, mongodb_config: MongoDBConfig):
         client = mongodb_config.connect()
         try:
-            db = client["synthlayer_test"]
+            db = client["chitral_test"]
             db.drop_collection("users")
             db.drop_collection("orders")
             db["users"].insert_one({"_id": 1, "email": "a@x.com"})
@@ -60,7 +60,7 @@ class TestMongoDBInferrerIntegration:
 
         inferrer = MongoDBRelationshipInferrer(mongodb_config)
         rels = inferrer.infer_relationships(
-            "synthlayer_test",
+            "chitral_test",
             DEFAULT_SCHEMA,
             ["users", "orders"],
         )
@@ -68,7 +68,7 @@ class TestMongoDBInferrerIntegration:
 
         client = mongodb_config.connect()
         try:
-            client["synthlayer_test"].drop_collection("users")
-            client["synthlayer_test"].drop_collection("orders")
+            client["chitral_test"].drop_collection("users")
+            client["chitral_test"].drop_collection("orders")
         finally:
             client.close()

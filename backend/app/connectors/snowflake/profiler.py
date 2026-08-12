@@ -48,7 +48,7 @@ class ColumnProfile:
     """Full-table statistical profile for a single column."""
 
     column_name: str
-    data_type: str  # SynthLayer field type, e.g. "INTEGER", "VARCHAR"
+    data_type: str  # Chitral field type, e.g. "INTEGER", "VARCHAR"
     total_rows: int
     null_count: int
     null_rate: float  # null_count / total_rows  (0.0 when total_rows == 0)
@@ -326,7 +326,7 @@ class SnowflakeProfiler(BaseProfiler):
             database: Snowflake database name.
             schema:   Snowflake schema name.
             table:    Table name.
-            column_types: Optional dict mapping column_name -> SynthLayer data_type.
+            column_types: Optional dict mapping column_name -> Chitral data_type.
                           If not provided, Snowflake DATA_TYPE is used.
             discriminator_column: Optional low-cardinality column to collect
                           per-group conditional statistics for.

@@ -1,5 +1,5 @@
 import { Handle, Position, type NodeProps, type Node } from '@xyflow/react';
-import { ArrowUpDown, Database, KeyRound, MoreHorizontal, GitBranch, Split } from 'lucide-react';
+import { ArrowUpDown, Database, KeyRound, MoreHorizontal, GitBranch, Split, Sparkles } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useFocusMode } from '../../hooks/useFocusMode';
 import { useContextMenuStore } from '../../stores/contextMenuStore';
@@ -19,6 +19,7 @@ type DatasetData = {
     datasourceId?: string | null;
     datasourceName?: string | null;
     datasourceConnectorType?: string | null;
+    journeyEvents?: string[];
 };
 
 export function DatasetNode({ data, selected, id }: NodeProps<Node<DatasetData>>) {
@@ -106,6 +107,17 @@ export function DatasetNode({ data, selected, id }: NodeProps<Node<DatasetData>>
                     </div>
                 )}
             </div>
+
+            {/* Synthesis config badges */}
+            {!!data.journeyEvents?.length && (
+                <div data-testid="journey-event-badges" className="flex flex-wrap gap-1 border-t border-purple-400/20 px-4 py-2">
+                    {data.journeyEvents.map((event) => (
+                        <span key={event} className="flex items-center gap-1 rounded-full border border-purple-400/30 bg-purple-500/10 px-1.5 py-0.5 text-[10px] text-purple-200">
+                            <Sparkles size={9} aria-hidden="true" />{event}
+                        </span>
+                    ))}
+                </div>
+            )}
 
             {/* Synthesis config badges */}
             {hasSynthesisBadges && (

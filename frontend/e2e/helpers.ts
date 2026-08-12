@@ -34,6 +34,20 @@ export async function createDataset(
 export async function openContextMenu(page: Page, nodeLabel: string) {
   const node = page.locator('.react-flow__node').filter({ hasText: nodeLabel });
   await expect(node).toBeVisible({ timeout: 5000 });
+  // A long-lived E2E backend can accumulate enough datasets for a newly
+  // created node to be outside the current React Flow viewport. Fit the graph
+  // before interacting so repeated/stress runs exercise the menu behavior,
+  // rather than timing out on an off-screen transformed element.
+  const bounds = await node.boundingBox();
+  const viewport = page.viewportSize();
+  if (
+    bounds &&
+    viewport &&
+    (bounds.x < 0 || bounds.y < 0 || bounds.x + bounds.width > viewport.width || bounds.y + bounds.height > viewport.height)
+  ) {
+    await page.locator('.react-flow__controls-fitview').click();
+    await page.waitForTimeout(350);
+  }
   // Hover first so the trigger is visible (MetricNode hides it until hover)
   await node.hover();
   await node.getByTestId('node-menu-trigger').click();

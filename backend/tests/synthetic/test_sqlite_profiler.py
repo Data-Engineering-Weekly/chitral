@@ -68,7 +68,7 @@ def sample_db_with_meta(tmp_path):
         [(1, 29.99, "2024-01-15"), (2, 49.50, "2024-02-10")],
     )
     conn.execute("""
-        CREATE TABLE _synthlayer_column_types (
+        CREATE TABLE _chitral_column_types (
             table_name  TEXT NOT NULL,
             column_name TEXT NOT NULL,
             data_type   TEXT NOT NULL,
@@ -79,7 +79,7 @@ def sample_db_with_meta(tmp_path):
         )
     """)
     conn.executemany(
-        "INSERT INTO _synthlayer_column_types VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO _chitral_column_types VALUES (?, ?, ?, ?, ?, ?)",
         [
             ("orders", "order_id", "INTEGER", "NO", "TRUE", 1),
             ("orders", "amount", "DECIMAL(10,2)", "NO", "FALSE", 2),
@@ -113,7 +113,7 @@ def json_db(tmp_path):
         conn.execute("INSERT INTO events VALUES (?, ?)", (i, payload))
 
     conn.execute("""
-        CREATE TABLE _synthlayer_column_types (
+        CREATE TABLE _chitral_column_types (
             table_name TEXT NOT NULL,
             column_name TEXT NOT NULL,
             data_type TEXT NOT NULL,
@@ -124,7 +124,7 @@ def json_db(tmp_path):
         )
     """)
     conn.executemany(
-        "INSERT INTO _synthlayer_column_types VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO _chitral_column_types VALUES (?, ?, ?, ?, ?, ?)",
         [
             ("events", "id", "INTEGER", "NO", "TRUE", 1),
             ("events", "data", "VARIANT", "NO", "FALSE", 2),

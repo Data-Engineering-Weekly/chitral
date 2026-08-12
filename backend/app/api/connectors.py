@@ -5,7 +5,7 @@ Endpoints (all POST):
   /test              — verify credentials, return accessible databases
   /introspect        — list tables in a database.schema
   /infer-relationships — preview JOIN-inferred relationships
-  /import            — import selected tables + edges into SynthLayer
+  /import            — import selected tables + edges into Chitral
 
 Security: credentials exist only in request body and in-memory during handler.
 They are never logged or persisted.
@@ -211,7 +211,7 @@ def run_snowflake_import(
     datasource_id: str | None = None,
 ) -> ImportResponse:
     """
-    Import selected Snowflake tables as SynthLayer Dataset nodes.
+    Import selected Snowflake tables as Chitral Dataset nodes.
     Atomically creates all datasets and inferred relationship edges in a
     single SQLAlchemy transaction. Rolls back everything on any failure.
 
@@ -269,7 +269,7 @@ def run_snowflake_import(
         except Exception as exc:
             warnings.append(f"Relationship inference skipped: {exc}")
 
-    # 3. Transform to SynthLayer schemas
+    # 3. Transform to Chitral schemas
     dataset_creates, rel_creates = transformer.transform_import(tables_with_fields, inferred_rels)
 
     # 4. Atomic DB write
@@ -443,7 +443,7 @@ def run_sqlite_import(
     datasource_id: str | None = None,
 ) -> ImportResponse:
     """
-    Import selected SQLite tables as SynthLayer Dataset nodes.
+    Import selected SQLite tables as Chitral Dataset nodes.
     Reuses SnowflakeTransformer since it only needs TableInfo + FieldInfo.
 
     Shared by the credentials-based route and the saved-data-source route.
@@ -619,7 +619,7 @@ def run_postgres_import(
     min_confidence: float = 0.1,
     datasource_id: str | None = None,
 ) -> ImportResponse:
-    """Import selected PostgreSQL tables as SynthLayer Dataset nodes."""
+    """Import selected PostgreSQL tables as Chitral Dataset nodes."""
     connector = PostgresConnector(config)
     inferrer = PostgresRelationshipInferrer(config) if infer_relationships else None
     transformer = SnowflakeTransformer()
@@ -859,7 +859,7 @@ def run_mysql_import(
     min_confidence: float = 0.1,
     datasource_id: str | None = None,
 ) -> ImportResponse:
-    """Import selected MySQL tables as SynthLayer Dataset nodes."""
+    """Import selected MySQL tables as Chitral Dataset nodes."""
     schema = schema_name or database
     connector = MySQLConnector(config)
     inferrer = MySQLRelationshipInferrer(config) if infer_relationships else None
@@ -1106,7 +1106,7 @@ def run_mongodb_import(
     min_confidence: float = 0.1,
     datasource_id: str | None = None,
 ) -> ImportResponse:
-    """Import selected MongoDB collections as SynthLayer Dataset nodes.
+    """Import selected MongoDB collections as Chitral Dataset nodes.
 
     Relationships are never created — MongoDB has no foreign keys.
     ``infer_relationships`` / ``min_confidence`` are accepted for request-shape

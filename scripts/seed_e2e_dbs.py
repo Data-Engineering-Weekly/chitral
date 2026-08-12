@@ -103,7 +103,7 @@ def seed_mongodb(url: str) -> None:
 
     client = MongoClient(url, serverSelectionTimeoutMS=10_000)
     try:
-        db = client["synthlayer_test"]
+        db = client["chitral_test"]
         db.drop_collection("users")
         db.drop_collection("orders")
         db["users"].insert_many([
@@ -125,15 +125,15 @@ def seed_mongodb(url: str) -> None:
 if __name__ == "__main__":
     pg = os.environ.get(
         "TEST_POSTGRES_URL",
-        "postgresql://synthlayer:synthlayer@localhost:5433/synthlayer_test",
+        "postgresql://chitral:chitral@localhost:5433/chitral_test",
     )
     my = os.environ.get(
         "TEST_MYSQL_URL",
-        "mysql://synthlayer:synthlayer@localhost:3307/synthlayer_test",
+        "mysql://chitral:chitral@localhost:3307/chitral_test",
     )
     mongo = os.environ.get(
         "TEST_MONGODB_URL",
-        "mongodb://synthlayer:synthlayer@localhost:27018/?authSource=admin",
+        "mongodb://chitral:chitral@localhost:27018/?authSource=admin",
     )
     seed_postgres(pg)
     seed_mysql(my)

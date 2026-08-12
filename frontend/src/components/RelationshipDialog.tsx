@@ -176,6 +176,7 @@ export function RelationshipDialog({
                             Relationship Type
                         </label>
                         <select
+                            data-testid="relationship-type-select"
                             value={relationshipType}
                             onChange={(e) => setRelationshipType(e.target.value)}
                             className="w-full px-4 py-2.5 bg-white/5 border border-white/10 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50 appearance-none cursor-pointer"
@@ -218,6 +219,7 @@ export function RelationshipDialog({
                                     className="grid grid-cols-[1fr_1fr_140px_36px] gap-2 items-center"
                                 >
                                     <select
+                                        data-testid={`relationship-source-column-${index}`}
                                         value={pair.sourceColumn}
                                         onChange={(e) => updatePair(index, 'sourceColumn', e.target.value)}
                                         className="px-3 py-2 bg-white/5 border border-white/10 rounded-lg text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/50 appearance-none cursor-pointer"
@@ -231,6 +233,7 @@ export function RelationshipDialog({
                                     </select>
 
                                     <select
+                                        data-testid={`relationship-target-column-${index}`}
                                         value={pair.targetColumn}
                                         onChange={(e) => updatePair(index, 'targetColumn', e.target.value)}
                                         className="px-3 py-2 bg-white/5 border border-white/10 rounded-lg text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/50 appearance-none cursor-pointer"
@@ -244,6 +247,7 @@ export function RelationshipDialog({
                                     </select>
 
                                     <select
+                                        data-testid={`relationship-role-${index}`}
                                         value={pair.role}
                                         onChange={(e) => updatePair(index, 'role', e.target.value)}
                                         className="px-3 py-2 bg-white/5 border border-white/10 rounded-lg text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/50 appearance-none cursor-pointer"

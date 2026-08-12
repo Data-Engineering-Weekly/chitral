@@ -5,19 +5,19 @@
 # Logs:   docker compose -f docker-compose.test.yml logs -f postgres
 #
 # Then run Postgres integration tests:
-#   export TEST_POSTGRES_URL=postgresql://synthlayer:synthlayer@localhost:5433/synthlayer_test
+#   export TEST_POSTGRES_URL=postgresql://chitral:chitral@localhost:5433/chitral_test
 #   cd backend && uv run pytest tests/connectors/test_postgres_client.py -v -m integration
 #
 # Or use: make test-db-up && make test-postgres
 #
 # MySQL integration tests:
-#   export TEST_MYSQL_URL=mysql://synthlayer:synthlayer@localhost:3307/synthlayer_test
+#   export TEST_MYSQL_URL=mysql://chitral:chitral@localhost:3307/chitral_test
 #   cd backend && uv run pytest tests/connectors/test_mysql_client.py -v -m integration
 #
 # Or use: make test-mysql
 #
 # MongoDB integration tests:
-#   export TEST_MONGODB_URL=mongodb://synthlayer:synthlayer@localhost:27018/?authSource=admin
+#   export TEST_MONGODB_URL=mongodb://chitral:chitral@localhost:27018/?authSource=admin
 #   cd backend && uv run pytest tests/connectors/test_mongodb_client.py -v -m integration
 #
 # Or use: make test-mongodb
@@ -25,15 +25,15 @@
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: synthlayer-test-postgres
+    container_name: chitral-test-postgres
     ports:
       - "5433:5432"
     environment:
-      POSTGRES_USER: synthlayer
-      POSTGRES_PASSWORD: synthlayer
-      POSTGRES_DB: synthlayer_test
+      POSTGRES_USER: chitral
+      POSTGRES_PASSWORD: chitral
+      POSTGRES_DB: chitral_test
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U synthlayer -d synthlayer_test"]
+      test: ["CMD-SHELL", "pg_isready -U chitral -d chitral_test"]
       interval: 2s
       timeout: 5s
       retries: 15
@@ -43,14 +43,14 @@ services:
 
   mysql:
     image: mysql:8.0
-    container_name: synthlayer-test-mysql
+    container_name: chitral-test-mysql
     ports:
       - "3307:3306"
     environment:
       MYSQL_ROOT_PASSWORD: root
-      MYSQL_USER: synthlayer
-      MYSQL_PASSWORD: synthlayer
-      MYSQL_DATABASE: synthlayer_test
+      MYSQL_USER: chitral
+      MYSQL_PASSWORD: chitral
+      MYSQL_DATABASE: chitral_test
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot"]
       interval: 2s
@@ -62,20 +62,20 @@ services:
 
   mongodb:
     image: mongo:7
-    container_name: synthlayer-test-mongodb
+    container_name: chitral-test-mongodb
     ports:
       - "27018:27017"
     environment:
-      MONGO_INITDB_ROOT_USERNAME: synthlayer
-      MONGO_INITDB_ROOT_PASSWORD: synthlayer
+      MONGO_INITDB_ROOT_USERNAME: chitral
+      MONGO_INITDB_ROOT_PASSWORD: chitral
     healthcheck:
       test:
         [
           "CMD",
           "mongosh",
           "--quiet",
-          "-u", "synthlayer",
-          "-p", "synthlayer",
+          "-u", "chitral",
+          "-p", "chitral",
           "--authenticationDatabase", "admin",
           "--eval", "db.adminCommand('ping')",
         ]

@@ -20,6 +20,7 @@ import contextlib
 import logging
 import secrets
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, make_transient
@@ -42,8 +43,23 @@ from app.connectors.sqlite.profiler import SQLiteProfiler
 from app.connectors.sqlite.sampler import SQLiteSampler
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.jobs import JobStatus, job_store
+from app.core.jobs import (
+    JobCancellationSignal,
+    JobCancelled,
+    JobCapacityExceeded,
+    JobDeadlineExceeded,
+    JobStatus,
+    job_store,
+)
 from app.crud import crud
+from app.generation.admission import (
+    ArtifactQuotaSignal,
+    ExecutionLimits,
+    ResourceAdmissionError,
+    admit_compiled_execution,
+    admit_profiled_execution,
+)
+from app.generation.specs.compiler import GenerationPlan
 from app.schemas.connector import (
     MongoDBCredentials,
     MySQLCredentials,
@@ -52,6 +68,9 @@ from app.schemas.connector import (
     SQLiteCredentials,
 )
 from app.schemas.synthetic import (
+    ExecutionEventResponse,
+    ExecutionMetricsResponse,
+    SynthesisCancelResponse,
     SynthesisJobResponse,
     SynthesisRequest,
     SynthesisStatusResponse,
@@ -63,6 +82,18 @@ router = APIRouter(prefix="/synthetic", tags=["synthetic"])
 # Shared executor — limited to 4 workers so multiple synthesis jobs don't
 # starve the event loop or exhaust Snowflake warehouse compute.
 _executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="synthetic-")
+
+
+def _execution_limits() -> ExecutionLimits:
+    return ExecutionLimits(
+        max_tables=settings.generation_execution_max_tables,
+        max_rows=settings.generation_execution_max_rows,
+        max_estimated_bytes=settings.generation_execution_max_estimated_bytes,
+    )
+
+
+def _artifact_bytes(path: Path) -> int:
+    return sum(item.stat().st_size for item in path.rglob("*") if item.is_file())
 
 
 # ---------------------------------------------------------------------------
@@ -153,6 +184,7 @@ def _run_synthesis_pipeline(
     datasets: list,
     relationships: list,
     sink_spec: dict | None = None,
+    generation_plan: GenerationPlan | None = None,
 ) -> None:
     """
     Full synthesis pipeline executed in a background thread.
@@ -171,6 +203,8 @@ def _run_synthesis_pipeline(
         job_store.update(job_id, **fields)
 
     try:
+        cancellation = JobCancellationSignal(job_id, job_store)
+        cancellation.checkpoint()
         # ----------------------------------------------------------------
         # Build dataset/relationship metadata helpers
         # ----------------------------------------------------------------
@@ -183,7 +217,7 @@ def _run_synthesis_pipeline(
 
         # ----------------------------------------------------------------
         # Step 1: Profile full tables (via the pluggable ProfileProvider —
-        # the default provider runs SynthLayer's aggregate SQL profilers;
+        # the default provider runs Chitral's aggregate SQL profilers;
         # an external profiling system can be swapped in here)
         # ----------------------------------------------------------------
         is_sqlite = isinstance(config, SQLiteConfig)
@@ -213,6 +247,13 @@ def _run_synthesis_pipeline(
 
         # Row counts from profiler for TABLESAMPLE estimation (few-shot sampling)
         row_counts = {p.table_name: p.total_rows for p in profiles}
+        if generation_plan is not None:
+            admit_profiled_execution(
+                generation_plan,
+                row_counts,
+                scale=body.scale,
+                limits=_execution_limits(),
+            )
 
         # JSON schemas (drives raw json_samples extraction during few-shot)
         json_schemas_map: dict[str, dict] = {}
@@ -272,14 +313,48 @@ def _run_synthesis_pipeline(
             row_counts=row_counts,
             json_schemas_map=json_schemas_map,
             sink_spec=sink_spec,
+            generation_plan=generation_plan,
+            cancellation=cancellation,
         )
 
+    except JobDeadlineExceeded:
+        job_store.update(
+            job_id,
+            status=JobStatus.FAILED,
+            error="EXECUTION_DEADLINE_EXCEEDED: Generation exceeded its configured deadline.",
+            progress_message="Execution deadline exceeded",
+            progress_step="deadline",
+            artifact_dir=None,
+            publication_status="unpublished",
+        )
+    except JobCancelled:
+        job = job_store.get(job_id)
+        if job is not None and job.artifact_dir:
+            from app.core.artifacts import delete_job_dir
+
+            delete_job_dir(job.artifact_dir)
+        job_store.update(
+            job_id,
+            status=JobStatus.CANCELLED,
+            progress_message="Cancelled",
+            progress_step="cancelled",
+            artifact_dir=None,
+            publication_status="unpublished",
+        )
     except ConnectorError as exc:
         job_store.update(
             job_id,
             status=JobStatus.FAILED,
             error=exc.user_message,
             progress_message="Failed",
+        )
+    except ResourceAdmissionError as exc:
+        job_store.update(
+            job_id,
+            status=JobStatus.FAILED,
+            error=f"{exc.code}: {exc}",
+            progress_message="Rejected by execution resource policy",
+            publication_status="unpublished",
         )
     except Exception as exc:
         logger.exception("Synthesis pipeline failed for job %s", job_id)
@@ -305,6 +380,8 @@ def _run_profile_engine(
     row_counts: dict | None = None,
     json_schemas_map: dict | None = None,
     sink_spec: dict | None = None,
+    generation_plan: GenerationPlan | None = None,
+    cancellation: JobCancellationSignal | None = None,
 ) -> None:
     """Profile-driven engine: no sampling, no model training — generate
     directly from the enriched profiles + relationship fan-out stats,
@@ -312,14 +389,23 @@ def _run_profile_engine(
     stays bounded at one batch regardless of total row count."""
     from app.core.artifacts import (
         ParquetArtifactWriter,
+        base_dir,
         create_job_dir,
         delete_job_dir,
     )
+    from app.generation.contracts import ENGINE_VERSION
     from app.generation.engine import ProfileSynthesizer
     from app.generation.graph import resolve_join_columns
 
     seed = body.seed if body.seed is not None else secrets.randbelow(2**31)
-    job_store.update(job_id, engine="profile", seed=seed)
+    signal = cancellation or JobCancellationSignal(job_id, job_store)
+    signal.checkpoint()
+    job_store.update(
+        job_id,
+        engine="profile",
+        engine_version=ENGINE_VERSION,
+        seed=seed,
+    )
 
     # Fan-out profiling for active relationships
     id_to_name = {ds.id: ds.name for ds in datasets}
@@ -460,17 +546,86 @@ def _run_profile_engine(
     def gen_progress(msg: str) -> None:
         update(msg, step="scoring" if msg.startswith("Scoring") else "generating")
 
-    job_dir = create_job_dir(job_id, settings.artifact_dir)
+    job_dir = base_dir(settings.artifact_dir) / job_id
+    quota_signal = ArtifactQuotaSignal(
+        signal,
+        job_dir,
+        settings.generation_execution_max_estimated_bytes,
+    )
     try:
-        with ParquetArtifactWriter(job_dir) as writer:
-            score, warnings = synthesizer.generate_to_sink(
-                writer.write_batch,
+        if generation_plan is not None and generation_plan.mode.value == "temporal_dataset":
+            from app.generation.temporal.executor import execute_temporal_dataset
+
+            result = execute_temporal_dataset(
+                synthesizer,
+                generation_plan,
+                job_dir,
+                seed=seed,
+                batch_size=settings.temporal_batch_size,
+                anchor_memory_limit_bytes=settings.temporal_anchor_memory_limit_bytes,
+                cancellation=quota_signal,
                 scale=body.scale,
-                progress=gen_progress,
             )
+            score = result.profile_quality_score
+            warnings = list(result.profile_warnings)
+            job_store.update(job_id, quality_results=list(result.temporal_quality))
+        elif generation_plan is not None and generation_plan.mode.value == "journey_scenario":
+            from app.generation.journey.executor import execute_journey_scenario
+
+            result = execute_journey_scenario(
+                synthesizer,
+                generation_plan,
+                job_dir,
+                seed=seed,
+                maximum_rows=settings.journey_batch_maximum_rows,
+                cancellation=quota_signal,
+                scale=body.scale,
+                batch_size=settings.temporal_batch_size,
+            )
+            score = result.profile_quality_score
+            warnings = list(result.profile_warnings)
+            job_store.update(
+                job_id,
+                quality_results=[
+                    {
+                        "transition_id": item.transition_id,
+                        "eligible": item.eligible,
+                        "selected_predecessors": item.selected_predecessors,
+                        "emitted_successors": item.emitted_successors,
+                        "selection_rate": item.selection_rate,
+                        "delay_violations": item.delay_violations,
+                    }
+                    for item in result.journey.transitions
+                ],
+            )
+        else:
+            create_job_dir(job_id, settings.artifact_dir)
+
+            def write_batch(table: str, batch) -> None:
+                quota_signal.checkpoint()
+                writer.write_batch(table, batch)
+                quota_signal.checkpoint()
+
+            with ParquetArtifactWriter(job_dir) as writer:
+                score, warnings = synthesizer.generate_to_sink(
+                    write_batch,
+                    scale=body.scale,
+                    progress=gen_progress,
+                )
+        quota_signal.checkpoint()
     except Exception:
         delete_job_dir(str(job_dir))
         raise
+
+    actual_output_bytes = _artifact_bytes(job_dir)
+    if actual_output_bytes > settings.generation_execution_max_estimated_bytes:
+        delete_job_dir(str(job_dir))
+        raise ResourceAdmissionError(
+            "EXECUTION_OUTPUT_LIMIT_EXCEEDED",
+            "Generated output exceeds the configured byte quota.",
+            actual=actual_output_bytes,
+            maximum=settings.generation_execution_max_estimated_bytes,
+        )
 
     # ----------------------------------------------------------------
     # Optional sink: materialize the generated tables into the target
@@ -521,9 +676,11 @@ def _run_profile_engine(
         job_id,
         status=JobStatus.DONE,
         progress_message=complete_msg,
+        progress_step="accepted",
         artifact_dir=str(job_dir),
         quality_score=score,
         diagnostic_warnings=prior_warnings + warnings,
+        publication_status="accepted",
     )
 
 
@@ -532,15 +689,27 @@ def _run_profile_engine(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/generate", response_model=SynthesisJobResponse, status_code=202)
-async def generate_synthetic_data(
+async def submit_synthetic_data(
     body: SynthesisRequest,
-    db: Session = Depends(get_db),
+    db: Session,
+    *,
+    generation_plan: GenerationPlan | None = None,
+    spec_id: str | None = None,
+    spec_version: int | None = None,
 ) -> SynthesisJobResponse:
     """
     Start an asynchronous synthetic data generation job.
     Returns a job_id immediately (HTTP 202); poll /jobs/{job_id} for status.
     """
+    if len(body.tables) > settings.generation_execution_max_tables:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Execution accepts at most {settings.generation_execution_max_tables} "
+                "tables under the current resource policy."
+            ),
+        )
+
     # ---- Validate all dataset_ids exist ----
     table_names_set = {t.table_name for t in body.tables}
     datasets = []
@@ -568,6 +737,85 @@ async def generate_synthetic_data(
     relationships = [
         r for r in all_rels if r.source_id in selected_ids and r.target_id in selected_ids
     ]
+
+    if generation_plan is not None:
+        from app.models import Relationship
+
+        planned_datasets = {item.dataset_id: item for item in generation_plan.datasets}
+        if set(planned_datasets) != selected_ids:
+            raise HTTPException(
+                status_code=422, detail="Published plan dataset selection is invalid."
+            )
+        for dataset in datasets:
+            planned = planned_datasets[dataset.id]
+            current_fields = tuple(
+                sorted((field.name, field.data_type) for field in dataset.fields)
+            )
+            planned_fields = tuple(sorted(planned.field_types))
+            if current_fields != planned_fields or dataset.name != planned.source_name:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Dataset '{dataset.id}' changed after this version was published; "
+                        "clone and republish the specification."
+                    ),
+                )
+        relationships = []
+        for planned in generation_plan.relationships:
+            relationship = Relationship(
+                id=planned.relationship_id,
+                source_id=planned.source_dataset_id,
+                target_id=planned.target_dataset_id,
+                relationship_type="one_to_many",
+                column_pairs=[
+                    {
+                        "source_column": source,
+                        "target_column": target,
+                        "role": role,
+                    }
+                    for source, target, role in planned.column_pairs
+                ],
+            )
+            relationships.append(relationship)
+
+    # Legacy requests pass through the same pure compiler for deterministic
+    # resource admission. The plan remains ephemeral and contains no source,
+    # credential, or destination secrets.
+    if generation_plan is None:
+        from app.generation.specs.compatibility import compile_legacy_request
+        from app.services.generation_specs import compiler_limits_from_settings
+
+        compilation = compile_legacy_request(
+            body,
+            datasets,
+            relationships,
+            compiler_limits_from_settings(),
+        )
+        if not compilation.valid:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "LEGACY_SPEC_COMPILATION_FAILED",
+                    "diagnostics": [
+                        diagnostic.model_dump(mode="json") for diagnostic in compilation.diagnostics
+                    ],
+                },
+            )
+        generation_plan = compilation.plan
+
+    if generation_plan is not None:
+        try:
+            admit_compiled_execution(generation_plan, _execution_limits())
+        except ResourceAdmissionError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": exc.code,
+                    "message": str(exc),
+                    "actual": exc.actual,
+                    "maximum": exc.maximum,
+                },
+            ) from exc
 
     # ---- Eagerly load lazy relationships and detach from session ----
     # The background thread won't have access to this request's session,
@@ -611,6 +859,14 @@ async def generate_synthetic_data(
     # ---- Resolve the optional sink (synthetic data destination) ----
     sink_spec: dict | None = None
     if body.sink_id is not None:
+        if (
+            settings.generation_destination_allowlist_enforced
+            and body.sink_id not in settings.generation_allowed_sink_ids
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="The requested destination is not in the server execution allowlist.",
+            )
         from app.api.datasources import build_credentials as _build_creds
 
         sink = crud.get_datasource(db, body.sink_id)
@@ -666,7 +922,13 @@ async def generate_synthetic_data(
         }
 
     # ---- Create job and submit to background thread ----
-    job = job_store.create()
+    try:
+        job = job_store.create(
+            max_active_jobs=settings.generation_execution_max_active_jobs,
+        )
+    except JobCapacityExceeded as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    job_store.update(job.id, spec_id=spec_id, spec_version=spec_version)
     if isinstance(creds, SQLiteCredentials):
         config: _ConnectorConfig = SQLiteConfig(
             db_path=creds.db_path,
@@ -690,6 +952,7 @@ async def generate_synthetic_data(
         datasets,
         relationships,
         sink_spec,
+        generation_plan,
     )
 
     return SynthesisJobResponse(
@@ -697,6 +960,16 @@ async def generate_synthetic_data(
         status=JobStatus.PENDING,
         message=f"Synthesis job queued for {len(datasets)} table(s).",
     )
+
+
+@router.post("/generate", response_model=SynthesisJobResponse, status_code=202)
+async def generate_synthetic_data(
+    body: SynthesisRequest,
+    db: Session = Depends(get_db),
+) -> SynthesisJobResponse:
+    """Start the backward-compatible relational synthesis workflow."""
+
+    return await submit_synthetic_data(body, db)
 
 
 # ---------------------------------------------------------------------------
@@ -726,8 +999,69 @@ async def get_synthesis_job_status(job_id: str) -> SynthesisStatusResponse:
         download_url=download_url,
         error=job.error,
         engine=job.engine,
+        engine_version=job.engine_version,
         seed=job.seed,
+        spec_id=job.spec_id,
+        spec_version=job.spec_version,
+        publication_status=job.publication_status,
+        quality_results=job.quality_results,
+        revision=job.revision,
+        stage_attempt=job.stage_attempt,
+        deadline_at=job.deadline_at,
+        updated_at=job.updated_at,
     )
+
+
+@router.post("/jobs/{job_id}/cancel", response_model=SynthesisCancelResponse, status_code=202)
+async def cancel_synthesis_job(job_id: str) -> SynthesisCancelResponse:
+    """Request cancellation; accepted artifacts and terminal jobs are immutable."""
+
+    job = job_store.request_cancel(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    return SynthesisCancelResponse(
+        job_id=job.id,
+        status=job.status,
+        cancellation_requested=job.cancellation_requested,
+    )
+
+
+@router.get("/jobs/{job_id}/events", response_model=list[ExecutionEventResponse])
+async def get_synthesis_job_events(job_id: str) -> list[ExecutionEventResponse]:
+    """Return the durable state/stage trace without payloads or source values."""
+
+    if job_store.get(job_id) is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    events = job_store.events(job_id)
+    return [
+        ExecutionEventResponse(
+            sequence=event.sequence,
+            event_type=event.event_type,
+            from_status=event.from_status,
+            to_status=event.to_status,
+            stage=event.stage,
+            stage_attempt=event.stage_attempt,
+            occurred_at=event.occurred_at,
+            elapsed_since_prior_ms=(
+                None
+                if index == 0
+                else max(
+                    0,
+                    round(
+                        (event.occurred_at - events[index - 1].occurred_at).total_seconds() * 1000
+                    ),
+                )
+            ),
+        )
+        for index, event in enumerate(events)
+    ]
+
+
+@router.get("/operations/metrics", response_model=ExecutionMetricsResponse)
+async def get_generation_operations_metrics() -> ExecutionMetricsResponse:
+    """Expose aggregate, privacy-safe execution counters for isolated operators."""
+
+    return ExecutionMetricsResponse.model_validate(job_store.metrics_snapshot())
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
-# SynthLayer Developer Guide
+# Chitral Developer Guide
 
-This guide covers everything you need to run and deploy the SynthLayer platform locally and in production.
+This guide covers everything you need to run and deploy the Chitral platform locally and in production.
 
 ---
 
@@ -32,7 +32,7 @@ This guide covers everything you need to run and deploy the SynthLayer platform 
 ## Repository Structure
 
 ```
-synthlayer/
+chitral/
 ├── backend/         # FastAPI backend (Python, SQLite, uv)
 ├── frontend/        # React + Vite + TypeScript frontend
 └── spec/            # OpenSemantics Interface (OSI) spec files
@@ -84,7 +84,7 @@ uv run run.py
 
 The server starts at **http://localhost:8000** with hot-reload enabled.
 
-> **Note:** On first run, `synthlayer.db` (SQLite) is created automatically in the `backend/` directory.
+> **Note:** On first run, `chitral.db` (SQLite) is created automatically in the `backend/` directory.
 
 #### Optional: Run with Uvicorn directly
 
@@ -108,9 +108,9 @@ Create a `.env` file in the `backend/` directory to override defaults:
 ```env
 # backend/.env
 
-DATABASE_URL=sqlite:///./synthlayer.db
+DATABASE_URL=sqlite:///./chitral.db
 API_PREFIX=/api
-APP_NAME=SynthLayer
+APP_NAME=Chitral
 APP_VERSION=0.1.0
 # Localhost frontends only by default. JSON array. Do not use ["*"] without auth.
 CORS_ORIGINS=["http://localhost:5173","http://127.0.0.1:5173","http://localhost:3000","http://127.0.0.1:3000"]
@@ -121,8 +121,8 @@ CORS_ORIGINS=["http://localhost:5173","http://127.0.0.1:5173","http://localhost:
 # DATASOURCE_ENCRYPTION_KEY=
 ```
 
-> **Security:** SynthLayer has **no API authentication**. Saved data-source
-> credentials are **encrypted at rest** (Fernet) in `synthlayer.db`. Protect
+> **Security:** Chitral has **no API authentication**. Saved data-source
+> credentials are **encrypted at rest** (Fernet) in `chitral.db`. Protect
 > `DATASOURCE_ENCRYPTION_KEY` / `backend/.datasource_key`. Use only on a
 > trusted local machine. See the root [README](README.md) security section.
 >
@@ -201,8 +201,8 @@ CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "800
 Build and run:
 
 ```bash
-docker build -t synthlayer-backend ./backend
-docker run -p 8000:8000 --env-file backend/.env synthlayer-backend
+docker build -t chitral-backend ./backend
+docker run -p 8000:8000 --env-file backend/.env chitral-backend
 ```
 
 #### Option 3: Cloud (e.g., Railway, Render, Fly.io)
@@ -319,8 +319,8 @@ EXPOSE 80
 Build and run:
 
 ```bash
-docker build -t synthlayer-frontend ./frontend
-docker run -p 80:80 synthlayer-frontend
+docker build -t chitral-frontend ./frontend
+docker run -p 80:80 chitral-frontend
 ```
 
 #### Option 3: Cloud (Railway, Render)
@@ -354,7 +354,7 @@ The frontend calls the backend API directly at `http://localhost:8000` by defaul
 
 ## Contributing
 
-SynthLayer is open source under the [MIT License](LICENSE).
+Chitral is open source under the [MIT License](LICENSE).
 
 ### Branching and pull requests
 
@@ -511,9 +511,9 @@ ESLint 9 flat config in `frontend/eslint.config.js`. Run `npm run lint` or `make
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DATABASE_URL` | `sqlite:///./synthlayer.db` | SQLAlchemy database URL |
+| `DATABASE_URL` | `sqlite:///./chitral.db` | SQLAlchemy database URL |
 | `API_PREFIX` | `/api` | URL prefix for all API routes |
-| `APP_NAME` | `SynthLayer` | App name shown in docs |
+| `APP_NAME` | `Chitral` | App name shown in docs |
 | `APP_VERSION` | `0.1.0` | App version shown in docs |
 | `CORS_ORIGINS` | localhost Vite/CRA origins (JSON array) | Allowed browser origins. Override for other hosts; never use `["*"]` without auth. |
 | `DATASOURCE_ENCRYPTION_KEY` | — | Optional Fernet key (url-safe base64) for encrypting saved data-source credentials at rest. Generate: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. If unset, the backend writes `backend/.datasource_key` on first encrypt. |

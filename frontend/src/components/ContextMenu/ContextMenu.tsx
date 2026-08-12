@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
     Eye, Edit, Trash2, Copy, Star, GitBranch, Link, Plus,
     Code, BarChart, Download, MessageSquare, Play, FileCode
@@ -47,6 +47,7 @@ interface ContextMenuProps {
 export function ContextMenu({ onAction }: ContextMenuProps) {
     const { isOpen, nodeType, position, closeMenu } = useContextMenuStore();
     const menuRef = useRef<HTMLDivElement>(null);
+    const [viewportPosition, setViewportPosition] = useState(position);
 
     const menuItems = nodeType === 'dataset' ? datasetMenuItems : metricMenuItems;
 
@@ -74,6 +75,22 @@ export function ContextMenu({ onAction }: ContextMenuProps) {
         };
     }, [isOpen, closeMenu]);
 
+    useLayoutEffect(() => {
+        if (!isOpen || !menuRef.current) return;
+
+        const margin = 8;
+        const bounds = menuRef.current.getBoundingClientRect();
+        const maxLeft = Math.max(window.innerWidth - bounds.width - margin, margin);
+        const maxTop = Math.max(window.innerHeight - bounds.height - margin, margin);
+        const next = {
+            x: Math.min(Math.max(position.x, margin), maxLeft),
+            y: Math.min(Math.max(position.y, margin), maxTop),
+        };
+        setViewportPosition(current =>
+            current.x === next.x && current.y === next.y ? current : next,
+        );
+    }, [isOpen, position.x, position.y]);
+
     if (!isOpen) return null;
 
     const handleItemClick = (actionId: string) => {
@@ -86,10 +103,11 @@ export function ContextMenu({ onAction }: ContextMenuProps) {
         <div
             ref={menuRef}
             data-testid="context-menu"
-            className="fixed z-50 min-w-[200px] bg-zinc-900/95 backdrop-blur-xl border border-white/10 rounded-lg shadow-2xl py-1"
+            className="fixed z-50 min-w-[200px] overflow-y-auto bg-zinc-900/95 backdrop-blur-xl border border-white/10 rounded-lg shadow-2xl py-1"
             style={{
-                top: `${position.y}px`,
-                left: `${position.x}px`,
+                top: `${viewportPosition.y}px`,
+                left: `${viewportPosition.x}px`,
+                maxHeight: 'calc(100vh - 16px)',
             }}
         >
             {menuItems.map((item, index) => (

@@ -79,7 +79,7 @@ def resolve_join_columns(rel: Any) -> tuple[str, str]:
 
 
 def parse_handle_column(handle: str) -> str:
-    """Extract column name from a SynthLayer handle string.
+    """Extract column name from a Chitral handle string.
 
     e.g. "col-user_id-source" -> "user_id"
     """

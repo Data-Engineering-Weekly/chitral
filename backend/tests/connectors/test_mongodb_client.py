@@ -77,7 +77,7 @@ def mongodb_config(mongodb_url: str | None) -> MongoDBConfig:
 def seeded_mongodb(mongodb_config: MongoDBConfig):
     """Seed users + orders collections; drop on teardown."""
     client = mongodb_config.connect()
-    db = client["synthlayer_test"]
+    db = client["chitral_test"]
     try:
         db.drop_collection("users")
         db.drop_collection("orders")
@@ -112,15 +112,15 @@ class TestMongoDBConnectorIntegration:
     def test_list_databases(self, seeded_mongodb: MongoDBConfig):
         connector = MongoDBConnector(seeded_mongodb)
         dbs = connector.list_databases()
-        assert "synthlayer_test" in dbs
+        assert "chitral_test" in dbs
 
     def test_list_schemas(self, mongodb_config: MongoDBConfig):
         connector = MongoDBConnector(mongodb_config)
-        assert connector.list_schemas("synthlayer_test") == [DEFAULT_SCHEMA]
+        assert connector.list_schemas("chitral_test") == [DEFAULT_SCHEMA]
 
     def test_list_tables(self, seeded_mongodb: MongoDBConfig):
         connector = MongoDBConnector(seeded_mongodb)
-        tables = connector.list_tables("synthlayer_test", DEFAULT_SCHEMA)
+        tables = connector.list_tables("chitral_test", DEFAULT_SCHEMA)
         names = {t.name for t in tables}
         assert names >= {"users", "orders"}
         assert all(t.schema == DEFAULT_SCHEMA for t in tables)
@@ -128,7 +128,7 @@ class TestMongoDBConnectorIntegration:
     def test_describe_table(self, seeded_mongodb: MongoDBConfig):
         connector = MongoDBConnector(seeded_mongodb)
         fields = connector.describe_table(
-            "synthlayer_test",
+            "chitral_test",
             DEFAULT_SCHEMA,
             "users",
         )
@@ -143,7 +143,7 @@ class TestMongoDBConnectorIntegration:
         connector = MongoDBConnector(seeded_mongodb)
         with pytest.raises(ConnectorError, match="not found"):
             connector.describe_table(
-                "synthlayer_test",
+                "chitral_test",
                 DEFAULT_SCHEMA,
                 "no_such_collection",
             )
@@ -151,7 +151,7 @@ class TestMongoDBConnectorIntegration:
     def test_describe_orders_amount(self, seeded_mongodb: MongoDBConfig):
         connector = MongoDBConnector(seeded_mongodb)
         fields = connector.describe_table(
-            "synthlayer_test",
+            "chitral_test",
             DEFAULT_SCHEMA,
             "orders",
         )

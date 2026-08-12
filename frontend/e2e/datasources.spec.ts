@@ -12,7 +12,7 @@ test.describe('Connect Source – saved data sources', () => {
   test.beforeEach(async ({ page }) => {
     sourceName = `e2e-src-${Date.now()}`;
     await page.goto('/');
-    await expect(page.getByText('SynthLayer')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Chitral')).toBeVisible({ timeout: 10_000 });
     await page.getByText('Connect Source', { exact: true }).click();
     await expect(page.getByText('Connect a Data Source')).toBeVisible();
   });

@@ -4,7 +4,7 @@ import { createDataset } from './helpers';
 test.describe('Canvas – Core Interactions', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
-    await expect(page.getByText('SynthLayer')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Chitral')).toBeVisible({ timeout: 10_000 });
   });
 
   test('app loads with branding visible', async ({ page }) => {
@@ -63,7 +63,7 @@ test.describe('Canvas – Core Interactions', () => {
     await expect(page.getByText(/visible result/)).toBeVisible();
 
     // Clear search
-    await page.locator('button').filter({ has: page.locator('svg') }).locator('visible=true').last().click();
+    await page.getByRole('button', { name: 'Clear search' }).click();
     await expect(page.getByText(/visible result/)).toBeHidden();
   });
 

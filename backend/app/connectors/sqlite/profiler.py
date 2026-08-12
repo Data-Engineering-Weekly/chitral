@@ -4,7 +4,7 @@ SQLiteProfiler — aggregate statistics over SQLite tables.
 Mirrors SnowflakeProfiler but uses SQLite-compatible SQL. Returns the same
 TableProfile / ColumnProfile dataclasses so the Synthesizer works unchanged.
 
-When a _synthlayer_column_types metadata table exists (created by
+When a _chitral_column_types metadata table exists (created by
 import_csv_to_sqlite.py), original Snowflake types are used for type-aware
 profiling. Otherwise SQLite type affinities are mapped.
 """
@@ -34,7 +34,7 @@ from app.connectors.types import is_boolean, is_datetime, is_json, is_numerical
 
 logger = logging.getLogger(__name__)
 
-_META_TABLE = "_synthlayer_column_types"
+_META_TABLE = "_chitral_column_types"
 
 _CATEGORICAL_MAX_DISTINCT = 500
 _JSON_CATEGORICAL_THRESHOLD = 50

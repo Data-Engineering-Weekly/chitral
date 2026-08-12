@@ -9,14 +9,15 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const API = 'http://localhost:8000/api';
 const SQLITE_DB = path.resolve(__dirname, '../../test_data.db');
+const RUN_LIVE_CONNECTOR_E2E = process.env.RUN_CONNECTOR_E2E === '1';
 
 const PG = {
   connector_type: 'postgres' as const,
   host: 'localhost',
   port: 5433,
-  user: 'synthlayer',
-  password: 'synthlayer',
-  database: 'synthlayer_test',
+  user: 'chitral',
+  password: 'chitral',
+  database: 'chitral_test',
   sslmode: 'disable',
 };
 
@@ -24,9 +25,9 @@ const MY = {
   connector_type: 'mysql' as const,
   host: 'localhost',
   port: 3307,
-  user: 'synthlayer',
-  password: 'synthlayer',
-  database: 'synthlayer_test',
+  user: 'chitral',
+  password: 'chitral',
+  database: 'chitral_test',
   ssl: false,
 };
 
@@ -112,7 +113,7 @@ async function connectImportSynthesize(
   await cleanupE2eTables(request);
 
   await page.goto('/');
-  await expect(page.getByText('SynthLayer')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('Chitral')).toBeVisible({ timeout: 15_000 });
   await page.getByText('Connect Source', { exact: true }).click();
   await page.getByRole('button', { name: tab, exact: true }).click();
 
@@ -154,7 +155,7 @@ async function connectImportSynthesize(
 
   await expect(page.getByText('Connect a Data Source')).toBeHidden({ timeout: 10_000 });
   await page.reload();
-  await expect(page.getByText('SynthLayer')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('Chitral')).toBeVisible({ timeout: 15_000 });
 
   await expect(page.locator('.react-flow__node').filter({ hasText: 'users' })).toBeVisible({
     timeout: 20_000,
@@ -188,6 +189,8 @@ async function connectImportSynthesize(
 }
 
 test.describe('Pre-PR: Postgres full UI flow', () => {
+  test.skip(!RUN_LIVE_CONNECTOR_E2E, 'Set RUN_CONNECTOR_E2E=1 after make test-db-up');
+
   test('connect → infer → import → synthesize → download', async ({ page, request }) => {
     test.setTimeout(180_000);
     const sourceName = `e2e-pg-${Date.now()}`;
@@ -209,6 +212,8 @@ test.describe('Pre-PR: Postgres full UI flow', () => {
 });
 
 test.describe('Pre-PR: MySQL full UI flow', () => {
+  test.skip(!RUN_LIVE_CONNECTOR_E2E, 'Set RUN_CONNECTOR_E2E=1 after make test-db-up');
+
   test('connect → infer → import → synthesize → download', async ({ page, request }) => {
     test.setTimeout(180_000);
     const sourceName = `e2e-my-${Date.now()}`;

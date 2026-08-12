@@ -27,7 +27,7 @@ def postgres_creds() -> dict:
         "port": parsed.port or 5433,
         "user": parsed.username or "postgres",
         "password": parsed.password or "",
-        "database": (parsed.path or "/synthlayer_test").lstrip("/"),
+        "database": (parsed.path or "/chitral_test").lstrip("/"),
         "sslmode": "disable",
     }
 

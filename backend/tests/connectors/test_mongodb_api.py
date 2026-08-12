@@ -32,7 +32,7 @@ def mongodb_api_db(mongodb_creds: dict):
 
     config = MongoDBConfig(uri=mongodb_creds["uri"])
     client = config.connect()
-    db = client["synthlayer_test"]
+    db = client["chitral_test"]
     try:
         db.drop_collection("users")
         db.drop_collection("orders")
@@ -71,7 +71,7 @@ class TestMongoDBConnectorApi:
             "/api/connectors/mongodb/introspect",
             json={
                 "credentials": creds,
-                "database": "synthlayer_test",
+                "database": "chitral_test",
                 "schema_name": DEFAULT_SCHEMA,
             },
         )
@@ -86,7 +86,7 @@ class TestMongoDBConnectorApi:
             "/api/connectors/mongodb/infer-relationships",
             json={
                 "credentials": creds,
-                "database": "synthlayer_test",
+                "database": "chitral_test",
                 "schema_name": DEFAULT_SCHEMA,
                 "table_names": ["users", "orders"],
             },
@@ -104,7 +104,7 @@ class TestMongoDBConnectorApi:
             "/api/connectors/mongodb/import",
             json={
                 "credentials": creds,
-                "database": "synthlayer_test",
+                "database": "chitral_test",
                 "schema_name": DEFAULT_SCHEMA,
                 "tables": ["users", "orders"],
                 "infer_relationships": True,
@@ -127,7 +127,7 @@ class TestMongoDBDataSourceApi:
                 "name": name,
                 "connector_type": "mongodb",
                 "config": creds,
-                "database": "synthlayer_test",
+                "database": "chitral_test",
                 "schema_name": DEFAULT_SCHEMA,
             },
         )
@@ -168,7 +168,7 @@ class TestMongoDBSynthesisDispatch:
             "/api/connectors/mongodb/import",
             json={
                 "credentials": creds,
-                "database": "synthlayer_test",
+                "database": "chitral_test",
                 "schema_name": DEFAULT_SCHEMA,
                 "tables": ["users"],
                 "infer_relationships": False,
@@ -181,7 +181,7 @@ class TestMongoDBSynthesisDispatch:
             "/api/synthetic/generate",
             json={
                 "credentials": creds,
-                "database": "synthlayer_test",
+                "database": "chitral_test",
                 "schema_name": DEFAULT_SCHEMA,
                 "tables": [{"dataset_id": ds_id, "table_name": "users"}],
                 "scale": 0.5,

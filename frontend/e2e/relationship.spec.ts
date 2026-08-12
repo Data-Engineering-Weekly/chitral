@@ -57,7 +57,7 @@ test.describe('Relationship Dialog', () => {
     });
 
     await page.goto('/');
-    await expect(page.getByText('SynthLayer')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Chitral')).toBeVisible({ timeout: 10_000 });
   });
 
   test('drawing an edge between nodes opens the relationship dialog', async ({ page }) => {
@@ -100,10 +100,8 @@ test.describe('Relationship Dialog', () => {
     await dragEdge(page, nodeA, nodeB);
     await expect(page.getByText('Configure Relationship')).toBeVisible({ timeout: 5000 });
 
-    // selects: [0] = relationship type, [1] = source col, [2] = target col, [3] = role
-    const selects = page.locator('select');
-    await selects.nth(1).selectOption({ value: 'id' });
-    await selects.nth(2).selectOption({ value: 'id' });
+    await page.getByTestId('relationship-source-column-0').selectOption('id');
+    await page.getByTestId('relationship-target-column-0').selectOption('id');
 
     await page.getByRole('button', { name: 'Create Relationship' }).click();
     await expect(page.getByText('Configure Relationship')).toBeHidden();
@@ -119,9 +117,8 @@ test.describe('Relationship Dialog', () => {
     await dragEdge(page, nodeA, nodeB);
     await expect(page.getByText('Configure Relationship')).toBeVisible({ timeout: 5000 });
 
-    const selects = page.locator('select');
-    await selects.nth(1).selectOption({ value: 'id' });
-    await selects.nth(2).selectOption({ value: 'id' });
+    await page.getByTestId('relationship-source-column-0').selectOption('id');
+    await page.getByTestId('relationship-target-column-0').selectOption('id');
 
     // enable correlated fan-out at creation time
     await page.getByTestId('correlated-fanout-toggle').locator('input').check();
@@ -164,9 +161,8 @@ test.describe('Relationship Dialog', () => {
     await dragEdge(page, nodeA, nodeB);
     await expect(page.getByText('Configure Relationship')).toBeVisible({ timeout: 5000 });
 
-    const selects = page.locator('select');
-    await selects.nth(1).selectOption({ value: 'id' });
-    await selects.nth(2).selectOption({ value: 'id' });
+    await page.getByTestId('relationship-source-column-0').selectOption('id');
+    await page.getByTestId('relationship-target-column-0').selectOption('id');
 
     await page.getByTestId('conditioning-column-select').selectOption('segment');
     await page.getByRole('button', { name: 'Create Relationship' }).click();

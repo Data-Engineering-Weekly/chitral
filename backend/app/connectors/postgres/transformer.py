@@ -1,15 +1,14 @@
 """
 PostgresTransformer — converts raw Postgres schema + inferred relationships
-into SynthLayer DatasetCreate and RelationshipCreate models.
+into Chitral DatasetCreate and RelationshipCreate models.
 """
+
 from __future__ import annotations
 
-from app.connectors.base import FieldInfo, InferredRelationship, TableInfo
 from app.connectors.snowflake.transformer import SnowflakeTransformer
 
-
 # ---------------------------------------------------------------------------
-# Postgres → SynthLayer type mapping
+# Postgres → Chitral type mapping
 # ---------------------------------------------------------------------------
 
 POSTGRES_TYPE_MAP: dict[str, str] = {
@@ -65,7 +64,7 @@ class PostgresTransformer(SnowflakeTransformer):
     """
 
     def map_type(self, raw_type: str) -> str:
-        """Convert a Postgres type string to a SynthLayer type."""
+        """Convert a Postgres type string to a Chitral type."""
         cleaned = raw_type.lower().strip()
         # Handle types like "character varying(255)" → strip the size
         base_type = cleaned.split("(")[0].strip()

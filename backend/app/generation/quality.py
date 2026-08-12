@@ -85,6 +85,9 @@ class StatsCollector:
         if non_null.dtype == np.bool_:
             self._true_count += int(non_null.sum())
             self._bool_count += len(non_null)
+        elif np.issubdtype(non_null.dtype, np.datetime64):
+            epochs = non_null.astype("datetime64[ms]").astype(np.int64) / 1_000.0
+            self._observe_numeric(epochs)
         elif np.issubdtype(non_null.dtype, np.number):
             self._observe_numeric(non_null.astype(np.float64))
         else:

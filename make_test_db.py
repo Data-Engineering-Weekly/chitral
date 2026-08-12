@@ -3,7 +3,7 @@ make_test_db.py — creates a small sample SQLite database with two tables:
   - users  (20 users)
   - orders (100 orders, deliberately skewed: user_id=1 owns ~80% of them)
 
-This is purely TEST data, so we can verify SynthLayer preserves the same
+This is purely TEST data, so we can verify Chitral preserves the same
 skewed distribution when it generates synthetic (fake) data.
 
 Run with:
@@ -68,5 +68,5 @@ conn.commit()
 conn.close()
 
 print(f"Created {DB_PATH} with 20 users and 100 orders.")
-print("user_id=1 owns 80 of the 100 orders (80% skew) — this is what we'll check SynthLayer reproduces.")
+print("user_id=1 owns 80 of the 100 orders (80% skew) — this is what we'll check Chitral reproduces.")
 print(f"Full path: {os.path.abspath(DB_PATH)}") 

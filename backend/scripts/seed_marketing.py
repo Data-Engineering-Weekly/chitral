@@ -4,7 +4,7 @@ Creates two things:
   1. data/marketing_seed.db — a SQLite SOURCE database with coherent,
      realistic marketing data (channels → campaigns → ads → ad_events,
      customers, conversions, daily spend), including the
-     _synthlayer_column_types metadata table so the SQLite connector
+     _chitral_column_types metadata table so the SQLite connector
      recovers canonical types (TIMESTAMP/DATE/BOOLEAN/VARIANT).
   2. Clean canvas metadata in the app DB — wipes the accumulated
      test-run datasets/relationships and registers the marketing schema
@@ -20,6 +20,7 @@ Run from backend/ (the app DB path is relative):
 
 Deterministic: the same data is produced on every run.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -62,22 +63,30 @@ HEADLINE_TEMPLATES = [
     "Why teams choose {product}",
 ]
 BENEFITS = [
-    "Save 20% today", "Built for growing teams", "Setup in minutes",
-    "Trusted by 10,000+ brands", "No credit card required", "Cancel anytime",
+    "Save 20% today",
+    "Built for growing teams",
+    "Setup in minutes",
+    "Trusted by 10,000+ brands",
+    "No credit card required",
+    "Cancel anytime",
 ]
-COUNTRIES = [("US", 0.42), ("GB", 0.13), ("DE", 0.11), ("IN", 0.10),
-             ("CA", 0.08), ("AU", 0.06), ("FR", 0.06), ("BR", 0.04)]
-AGE_BANDS = [("18-24", 0.14), ("25-34", 0.33), ("35-44", 0.27),
-             ("45-54", 0.16), ("55+", 0.10)]
-LIFECYCLE = [("lead", 0.38), ("mql", 0.22), ("sql", 0.12),
-             ("customer", 0.21), ("churned", 0.07)]
+COUNTRIES = [
+    ("US", 0.42),
+    ("GB", 0.13),
+    ("DE", 0.11),
+    ("IN", 0.10),
+    ("CA", 0.08),
+    ("AU", 0.06),
+    ("FR", 0.06),
+    ("BR", 0.04),
+]
+AGE_BANDS = [("18-24", 0.14), ("25-34", 0.33), ("35-44", 0.27), ("45-54", 0.16), ("55+", 0.10)]
+LIFECYCLE = [("lead", 0.38), ("mql", 0.22), ("sql", 0.12), ("customer", 0.21), ("churned", 0.07)]
 DEVICES = [("mobile", 0.58), ("desktop", 0.34), ("tablet", 0.08)]
-BROWSERS = [("Chrome", 0.55), ("Safari", 0.24), ("Firefox", 0.08),
-            ("Edge", 0.08), ("Other", 0.05)]
+BROWSERS = [("Chrome", 0.55), ("Safari", 0.24), ("Firefox", 0.08), ("Edge", 0.08), ("Other", 0.05)]
 OSES = [("iOS", 0.34), ("Android", 0.30), ("Windows", 0.22), ("macOS", 0.14)]
 PLACEMENTS = ["feed", "stories", "search_top", "sidebar", "in_article", "video_preroll"]
-EVENT_TYPES = [("impression", 0.78), ("click", 0.15),
-               ("video_view", 0.05), ("conversion", 0.02)]
+EVENT_TYPES = [("impression", 0.78), ("click", 0.15), ("video_view", 0.05), ("conversion", 0.02)]
 # engagement seconds per event type — the discriminator showcase
 ENGAGEMENT = {
     "impression": (0.2, 2.0),
@@ -90,21 +99,49 @@ CONVERSION_TYPES = [("purchase", 0.55), ("signup", 0.30), ("demo_request", 0.15)
 # conditioning demo (customers.lifecycle_stage -> conversions.*): later-stage
 # customers buy more and spend more.
 STAGE_CONVERSION = {
-    "customer": {"types": [("purchase", 0.80), ("signup", 0.10),
-                           ("demo_request", 0.10)], "mu": 4.9},
-    "sql":      {"types": [("purchase", 0.45), ("signup", 0.25),
-                           ("demo_request", 0.30)], "mu": 4.3},
-    "mql":      {"types": [("purchase", 0.15), ("signup", 0.50),
-                           ("demo_request", 0.35)], "mu": 3.6},
-    "lead":     {"types": [("purchase", 0.05), ("signup", 0.75),
-                           ("demo_request", 0.20)], "mu": 3.2},
-    "churned":  {"types": [("purchase", 0.05), ("signup", 0.85),
-                           ("demo_request", 0.10)], "mu": 2.8},
+    "customer": {
+        "types": [("purchase", 0.80), ("signup", 0.10), ("demo_request", 0.10)],
+        "mu": 4.9,
+    },
+    "sql": {"types": [("purchase", 0.45), ("signup", 0.25), ("demo_request", 0.30)], "mu": 4.3},
+    "mql": {"types": [("purchase", 0.15), ("signup", 0.50), ("demo_request", 0.35)], "mu": 3.6},
+    "lead": {"types": [("purchase", 0.05), ("signup", 0.75), ("demo_request", 0.20)], "mu": 3.2},
+    "churned": {"types": [("purchase", 0.05), ("signup", 0.85), ("demo_request", 0.10)], "mu": 2.8},
 }
-FIRST_NAMES = ["ava", "liam", "maya", "noah", "zoe", "ethan", "ines", "kai",
-               "lena", "omar", "priya", "sam", "tara", "victor", "wren", "yuki"]
-LAST_NAMES = ["nguyen", "garcia", "smith", "patel", "mueller", "rossi", "kim",
-              "silva", "dubois", "okafor", "ivanov", "tanaka", "brown", "haddad"]
+FIRST_NAMES = [
+    "ava",
+    "liam",
+    "maya",
+    "noah",
+    "zoe",
+    "ethan",
+    "ines",
+    "kai",
+    "lena",
+    "omar",
+    "priya",
+    "sam",
+    "tara",
+    "victor",
+    "wren",
+    "yuki",
+]
+LAST_NAMES = [
+    "nguyen",
+    "garcia",
+    "smith",
+    "patel",
+    "mueller",
+    "rossi",
+    "kim",
+    "silva",
+    "dubois",
+    "okafor",
+    "ivanov",
+    "tanaka",
+    "brown",
+    "haddad",
+]
 EMAIL_DOMAINS = ["gmail.com", "outlook.com", "yahoo.com", "proton.me", "icloud.com"]
 
 YEAR_START = datetime(2025, 1, 1)
@@ -124,10 +161,10 @@ def pick(weighted: list[tuple[str, float]]) -> str:
 def zipf_weights(n: int, alpha: float = 1.1) -> list[float]:
     raw = [1.0 / (i + 1) ** alpha for i in range(n)]
     order = list(range(n))
-    rng.shuffle(order)               # hot items in random positions
+    rng.shuffle(order)  # hot items in random positions
     total = sum(raw)
     out = [0.0] * n
-    for pos, w in zip(order, raw):
+    for pos, w in zip(order, raw, strict=True):
         out[pos] = w / total
     return out
 
@@ -262,17 +299,16 @@ def build_source_db(path: Path) -> dict[str, int]:
             spend_date TEXT NOT NULL, impressions INTEGER NOT NULL,
             clicks INTEGER NOT NULL, spend REAL NOT NULL,
             UNIQUE (campaign_id, spend_date));
-        CREATE TABLE _synthlayer_column_types (
+        CREATE TABLE _chitral_column_types (
             table_name TEXT, column_name TEXT, data_type TEXT,
             is_nullable TEXT, is_primary_key TEXT);
     """)
 
     for table, cols in COLUMN_TYPES.items():
         cur.executemany(
-            "INSERT INTO _synthlayer_column_types VALUES (?,?,?,?,?)",
+            "INSERT INTO _chitral_column_types VALUES (?,?,?,?,?)",
             [
-                (table, col, dtype, "YES" if nullable else "NO",
-                 "TRUE" if pk else "FALSE")
+                (table, col, dtype, "YES" if nullable else "NO", "TRUE" if pk else "FALSE")
                 for col, (dtype, nullable, pk) in cols.items()
             ],
         )
@@ -294,16 +330,20 @@ def build_source_db(path: Path) -> dict[str, int]:
         duration = rng.randint(14, 120)
         end = min(start + duration, YEAR_DAYS - 1)
         budget = round(rng.lognormvariate(5.5, 0.8), 2)  # ~$250 median/day
-        status = ("completed" if end < 280 else
-                  "active" if rng.random() < 0.75 else "paused")
-        campaigns.append((
-            cid, channel_id,
-            f"{season} {product} {objective.title()} {2025}",
-            objective, status, budget,
-            (YEAR_START + timedelta(days=start)).strftime("%Y-%m-%d"),
-            (YEAR_START + timedelta(days=end)).strftime("%Y-%m-%d"),
-            f"CMP-{cid:03d}-{rng.randint(10000, 99999)}",
-        ))
+        status = "completed" if end < 280 else "active" if rng.random() < 0.75 else "paused"
+        campaigns.append(
+            (
+                cid,
+                channel_id,
+                f"{season} {product} {objective.title()} {2025}",
+                objective,
+                status,
+                budget,
+                (YEAR_START + timedelta(days=start)).strftime("%Y-%m-%d"),
+                (YEAR_START + timedelta(days=end)).strftime("%Y-%m-%d"),
+                f"CMP-{cid:03d}-{rng.randint(10000, 99999)}",
+            )
+        )
     cur.executemany("INSERT INTO campaigns VALUES (?,?,?,?,?,?,?,?,?)", campaigns)
 
     # -- ads ----------------------------------------------------------------
@@ -312,15 +352,21 @@ def build_source_db(path: Path) -> dict[str, int]:
         campaign_id = rng.randint(1, N_CAMPAIGNS)
         product = rng.choice(PRODUCTS)
         headline = rng.choice(HEADLINE_TEMPLATES).format(
-            product=product, benefit=rng.choice(BENEFITS),
+            product=product,
+            benefit=rng.choice(BENEFITS),
             season=rng.choice(SEASONS),
         )
         slug = product.lower().replace(" ", "-").replace("/", "")
-        ads.append((
-            ad_id, campaign_id, pick([(f, 0.25) for f in AD_FORMATS]),
-            headline, rng.choice(CTAS),
-            f"https://shop.example.com/{slug}?ad={ad_id}",
-        ))
+        ads.append(
+            (
+                ad_id,
+                campaign_id,
+                pick([(f, 0.25) for f in AD_FORMATS]),
+                headline,
+                rng.choice(CTAS),
+                f"https://shop.example.com/{slug}?ad={ad_id}",
+            )
+        )
     cur.executemany("INSERT INTO ads VALUES (?,?,?,?,?,?)", ads)
 
     # -- customers (unique emails) -------------------------------------------
@@ -331,13 +377,19 @@ def build_source_db(path: Path) -> dict[str, int]:
         email = f"{first}.{last}{cust_id}@{rng.choice(EMAIL_DOMAINS)}"
         assert email not in seen_emails
         seen_emails.add(email)
-        customers.append((
-            cust_id, email, f"{first.title()} {last.title()}",
-            pick(COUNTRIES), pick(AGE_BANDS), pick(LIFECYCLE),
-            rng.randint(1, len(CHANNELS)),
-            (YEAR_START + timedelta(days=rng.randint(-400, 300))).strftime("%Y-%m-%d"),
-            1 if rng.random() < 0.62 else 0,
-        ))
+        customers.append(
+            (
+                cust_id,
+                email,
+                f"{first.title()} {last.title()}",
+                pick(COUNTRIES),
+                pick(AGE_BANDS),
+                pick(LIFECYCLE),
+                rng.randint(1, len(CHANNELS)),
+                (YEAR_START + timedelta(days=rng.randint(-400, 300))).strftime("%Y-%m-%d"),
+                1 if rng.random() < 0.62 else 0,
+            )
+        )
     cur.executemany("INSERT INTO customers VALUES (?,?,?,?,?,?,?,?,?)", customers)
 
     # -- ad_events: zipf-hot ads, shared customer hotness, JSON properties --
@@ -358,38 +410,51 @@ def build_source_db(path: Path) -> dict[str, int]:
                 "os": pick(OSES),
                 "placement": rng.choice(PLACEMENTS),
                 # polymorphic on purpose: int on ~40% of rows, string otherwise
-                "code": (rng.randint(1000, 9999) if rng.random() < 0.4
-                         else f"C-{rng.randint(1000, 9999)}"),
+                "code": (
+                    rng.randint(1000, 9999)
+                    if rng.random() < 0.4
+                    else f"C-{rng.randint(1000, 9999)}"
+                ),
             }
             if rng.random() < 0.35:
                 obj["scroll_depth"] = round(rng.random(), 2)
             props = json.dumps(obj)
-        events.append((
-            event_id, ad_ids[event_id - 1],
-            None if anonymous else cust_ids[event_id - 1],
-            etype, ts(rng.random() * YEAR_DAYS),
-            pick(DEVICES), round(rng.uniform(lo, hi), 1), props,
-        ))
+        events.append(
+            (
+                event_id,
+                ad_ids[event_id - 1],
+                None if anonymous else cust_ids[event_id - 1],
+                etype,
+                ts(rng.random() * YEAR_DAYS),
+                pick(DEVICES),
+                round(rng.uniform(lo, hi), 1),
+                props,
+            )
+        )
     cur.executemany("INSERT INTO ad_events VALUES (?,?,?,?,?,?,?,?)", events)
 
     # -- conversions: SAME customer hotness as events (correlated fan-out),
     #    with type mix + revenue conditioned on the customer's lifecycle
     #    stage (the cross-table conditioning demo) --
     conversions = []
-    conv_custs = rng.choices(range(1, N_CUSTOMERS + 1), weights=cust_w,
-                             k=N_CONVERSIONS)
+    conv_custs = rng.choices(range(1, N_CUSTOMERS + 1), weights=cust_w, k=N_CONVERSIONS)
     for conv_id in range(1, N_CONVERSIONS + 1):
         cust_id = conv_custs[conv_id - 1]
-        stage = customers[cust_id - 1][5]   # lifecycle_stage
+        stage = customers[cust_id - 1][5]  # lifecycle_stage
         profile = STAGE_CONVERSION.get(stage, {"types": CONVERSION_TYPES, "mu": 4.2})
         ctype = pick(profile["types"])
-        revenue = (round(rng.lognormvariate(profile["mu"], 0.5), 2)
-                   if ctype == "purchase" else None)
-        conversions.append((
-            conv_id, cust_id, rng.randint(1, N_CAMPAIGNS),
-            ctype, ts(rng.random() * YEAR_DAYS), revenue,
-            1 if rng.random() < 0.8 else 0,
-        ))
+        revenue = round(rng.lognormvariate(profile["mu"], 0.5), 2) if ctype == "purchase" else None
+        conversions.append(
+            (
+                conv_id,
+                cust_id,
+                rng.randint(1, N_CAMPAIGNS),
+                ctype,
+                ts(rng.random() * YEAR_DAYS),
+                revenue,
+                1 if rng.random() < 0.8 else 0,
+            )
+        )
     cur.executemany("INSERT INTO conversions VALUES (?,?,?,?,?,?,?)", conversions)
 
     # -- campaign_daily_spend: one row per campaign per active day ----------
@@ -403,19 +468,26 @@ def build_source_db(path: Path) -> dict[str, int]:
             impressions = max(50, int(rng.lognormvariate(7.5, 0.9)))
             ctr = rng.uniform(0.005, 0.06)
             clicks = min(impressions, int(impressions * ctr))
-            spend_rows.append((
-                spend_id, cid, day.isoformat(), impressions, clicks,
-                round(min(budget * rng.uniform(0.5, 1.0), budget), 2),
-            ))
+            spend_rows.append(
+                (
+                    spend_id,
+                    cid,
+                    day.isoformat(),
+                    impressions,
+                    clicks,
+                    round(min(budget * rng.uniform(0.5, 1.0), budget), 2),
+                )
+            )
             spend_id += 1
             day += timedelta(days=1)
     cur.executemany(
-        "INSERT INTO campaign_daily_spend VALUES (?,?,?,?,?,?)", spend_rows,
+        "INSERT INTO campaign_daily_spend VALUES (?,?,?,?,?,?)",
+        spend_rows,
     )
 
     conn.commit()
     counts = {
-        t: cur.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]  # noqa: S608
+        t: cur.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
         for t in COLUMN_TYPES
     }
     conn.close()
@@ -429,19 +501,31 @@ def build_source_db(path: Path) -> dict[str, int]:
 # table -> (dataset type, grid position, synthesis_config)
 DATASETS = {
     "channels": ("dimension", (0, 0), None),
-    "campaigns": ("dimension", (1, 0), {
-        "ordering_rules": [{"lower": "start_date", "higher": "end_date"}],
-    }),
+    "campaigns": (
+        "dimension",
+        (1, 0),
+        {
+            "ordering_rules": [{"lower": "start_date", "higher": "end_date"}],
+        },
+    ),
     "ads": ("dimension", (2, 0), None),
     "customers": ("dimension", (0, 1), None),
-    "ad_events": ("fact", (1, 1), {
-        "discriminator_column": "event_type",
-    }),
+    "ad_events": (
+        "fact",
+        (1, 1),
+        {
+            "discriminator_column": "event_type",
+        },
+    ),
     "conversions": ("fact", (2, 1), None),
-    "campaign_daily_spend": ("fact", (3, 0), {
-        "ordering_rules": [{"lower": "clicks", "higher": "impressions"}],
-        "composite_unique_keys": [["campaign_id", "spend_date"]],
-    }),
+    "campaign_daily_spend": (
+        "fact",
+        (3, 0),
+        {
+            "ordering_rules": [{"lower": "clicks", "higher": "impressions"}],
+            "composite_unique_keys": [["campaign_id", "spend_date"]],
+        },
+    ),
 }
 
 # (parent, parent_col, child, child_col, correlated_fanout, conditioning_col)
@@ -455,18 +539,25 @@ RELATIONSHIPS = [
     # a busy customer is busy everywhere: share fan-out hotness
     ("customers", "customer_id", "ad_events", "customer_id", True, None),
     # conversions inherit the customer's lifecycle-stage distributions
-    ("customers", "customer_id", "conversions", "customer_id", True,
-     "lifecycle_stage"),
+    ("customers", "customer_id", "conversions", "customer_id", True, "lifecycle_stage"),
 ]
 
 GRID_X, GRID_Y = 340, 260
 
 
-def reset_canvas() -> tuple[int, int]:
+def reset_canvas(*, reset_program_state: bool = False) -> tuple[int, int]:
     """Wipe existing datasets/relationships, register the marketing schema."""
     from app.core.database import SessionLocal, init_db
     from app.crud import crud
-    from app.models import Dataset, Field, Relationship
+    from app.models import (
+        Dataset,
+        Field,
+        GenerationExecutionEvent,
+        GenerationExecutionRecord,
+        GenerationSpecRecord,
+        GenerationSpecVersion,
+        Relationship,
+    )
     from app.schemas.dataset import DatasetCreate, FieldSchema, SynthesisConfigSchema
     from app.schemas.relationship import ColumnPairSchema, RelationshipCreate
 
@@ -474,6 +565,13 @@ def reset_canvas() -> tuple[int, int]:
     db = SessionLocal()
     try:
         removed = db.query(Dataset).count()
+        if reset_program_state:
+            # Explicit disposable-test cleanup only. Normal playground seeding
+            # preserves immutable specifications and execution history.
+            db.query(GenerationExecutionEvent).delete(synchronize_session=False)
+            db.query(GenerationExecutionRecord).delete(synchronize_session=False)
+            db.query(GenerationSpecVersion).delete(synchronize_session=False)
+            db.query(GenerationSpecRecord).delete(synchronize_session=False)
         db.query(Field).delete()
         db.query(Dataset).delete()
         db.query(Relationship).delete()
@@ -483,38 +581,50 @@ def reset_canvas() -> tuple[int, int]:
         for table, (ds_type, (gx, gy), config) in DATASETS.items():
             fields = [
                 FieldSchema(
-                    name=col, data_type=dtype, is_primary_key=pk, position=i,
+                    name=col,
+                    data_type=dtype,
+                    is_primary_key=pk,
+                    position=i,
                 )
                 for i, (col, (dtype, _nullable, pk)) in enumerate(
                     COLUMN_TYPES[table].items(),
                 )
             ]
-            ds = crud.create_dataset(db, DatasetCreate(
-                name=table, type=ds_type,
-                description=f"Marketing seed — {table.replace('_', ' ')}",
-                owner="growth-team",
-                fields=fields,
-                position_x=80 + gx * GRID_X,
-                position_y=80 + gy * GRID_Y,
-                synthesis_config=(
-                    SynthesisConfigSchema(**config) if config else None
+            ds = crud.create_dataset(
+                db,
+                DatasetCreate(
+                    name=table,
+                    type=ds_type,
+                    description=f"Marketing seed — {table.replace('_', ' ')}",
+                    owner="growth-team",
+                    fields=fields,
+                    position_x=80 + gx * GRID_X,
+                    position_y=80 + gy * GRID_Y,
+                    synthesis_config=(SynthesisConfigSchema(**config) if config else None),
                 ),
-            ))
+            )
             name_to_id[table] = ds.id
 
         for parent, p_col, child, c_col, correlated, cond_col in RELATIONSHIPS:
-            crud.create_relationship(db, RelationshipCreate(
-                source_id=name_to_id[parent],
-                target_id=name_to_id[child],
-                source_handle=f"col-{p_col}-source",
-                target_handle=f"col-{c_col}-target",
-                relationship_type="one_to_many",
-                column_pairs=[ColumnPairSchema(
-                    source_column=p_col, target_column=c_col, role="join_key",
-                )],
-                correlated_fanout=correlated,
-                conditioning_column=cond_col,
-            ))
+            crud.create_relationship(
+                db,
+                RelationshipCreate(
+                    source_id=name_to_id[parent],
+                    target_id=name_to_id[child],
+                    source_handle=f"col-{p_col}-source",
+                    target_handle=f"col-{c_col}-target",
+                    relationship_type="one_to_many",
+                    column_pairs=[
+                        ColumnPairSchema(
+                            source_column=p_col,
+                            target_column=c_col,
+                            role="join_key",
+                        )
+                    ],
+                    correlated_fanout=correlated,
+                    conditioning_column=cond_col,
+                ),
+            )
         return removed, len(DATASETS)
     finally:
         db.close()
@@ -522,10 +632,17 @@ def reset_canvas() -> tuple[int, int]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source-only", action="store_true",
-                        help="only build data/marketing_seed.db")
-    parser.add_argument("--canvas-only", action="store_true",
-                        help="only reset the app canvas metadata")
+    parser.add_argument(
+        "--source-only", action="store_true", help="only build data/marketing_seed.db"
+    )
+    parser.add_argument(
+        "--canvas-only", action="store_true", help="only reset the app canvas metadata"
+    )
+    parser.add_argument(
+        "--reset-program-state",
+        action="store_true",
+        help="also wipe generation specs/jobs in an explicitly disposable test database",
+    )
     args = parser.parse_args()
 
     if not args.canvas_only:
@@ -535,15 +652,19 @@ def main() -> None:
             print(f"   {table:<22} {count:>8,} rows")
 
     if not args.source_only:
-        removed, created = reset_canvas()
-        print(f"✅ Canvas reset: removed {removed} old dataset(s), "
-              f"created {created} marketing dataset(s) + "
-              f"{len(RELATIONSHIPS)} relationship(s)")
-        print("   Fidelity config: campaigns(start<=end), "
-              "campaign_daily_spend(clicks<=impressions, "
-              "unique campaign_id+spend_date), ad_events(event_type "
-              "discriminator), customers fan-out correlated, "
-              "conversions conditioned on customers.lifecycle_stage")
+        removed, created = reset_canvas(reset_program_state=args.reset_program_state)
+        print(
+            f"✅ Canvas reset: removed {removed} old dataset(s), "
+            f"created {created} marketing dataset(s) + "
+            f"{len(RELATIONSHIPS)} relationship(s)"
+        )
+        print(
+            "   Fidelity config: campaigns(start<=end), "
+            "campaign_daily_spend(clicks<=impressions, "
+            "unique campaign_id+spend_date), ad_events(event_type "
+            "discriminator), customers fan-out correlated, "
+            "conversions conditioned on customers.lifecycle_stage"
+        )
 
 
 if __name__ == "__main__":

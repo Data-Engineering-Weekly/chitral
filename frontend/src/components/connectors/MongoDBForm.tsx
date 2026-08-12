@@ -14,7 +14,7 @@ interface MongoDBFormProps {
     onSaveSource?: SaveSourceHandler;
 }
 
-/** Prefer a path DB in the URI (e.g. .../synthlayer_test?authSource=admin). */
+/** Prefer a path DB in the URI (e.g. .../chitral_test?authSource=admin). */
 function databaseFromUri(uri: string): string {
     try {
         const path = new URL(uri).pathname.replace(/^\//, '').split('/')[0] ?? '';
@@ -45,7 +45,7 @@ export function MongoDBForm({
         setTestResult(result);
         if (result.success) {
             const listed = result.databases ?? [];
-            const initial = listed[0] || databaseFromUri(creds.uri) || 'synthlayer_test';
+            const initial = listed[0] || databaseFromUri(creds.uri) || 'chitral_test';
             setSelectedDatabase(initial);
             onConnected(creds, listed);
         }
@@ -126,7 +126,7 @@ export function MongoDBForm({
                                 data-testid="mongodb-database-input"
                                 value={selectedDatabase}
                                 onChange={e => setSelectedDatabase(e.target.value)}
-                                placeholder="e.g. synthlayer_test"
+                                placeholder="e.g. chitral_test"
                                 className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-green-500 transition-colors font-mono"
                             />
                         )}

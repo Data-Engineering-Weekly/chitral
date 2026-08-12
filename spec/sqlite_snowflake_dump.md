@@ -56,7 +56,7 @@ A standalone script at `backend/scripts/import_csv_to_sqlite.py` that:
 - Takes a directory of CSV files (one per table, named `{table_name}.csv`) and
   a target SQLite path.
 - Optionally takes a schema CSV (exported from query 1 above) to preserve
-  original Snowflake types as a `_synthlayer_column_types` metadata table in
+  original Snowflake types as a `_chitral_column_types` metadata table in
   SQLite.
 - Uses pandas `read_csv` + `to_sql` to load data into SQLite tables.
 - Creates the metadata side table mapping
@@ -82,7 +82,7 @@ connector structure.
     enriched with row counts via `SELECT COUNT(*)`
   - `describe_table()` -- `PRAGMA table_info({table})` for columns; PK
     detection from the `pk` column in PRAGMA output. If the
-    `_synthlayer_column_types` metadata table exists, use original Snowflake
+    `_chitral_column_types` metadata table exists, use original Snowflake
     types instead of SQLite's limited type affinity.
 
 ### 3b. `profiler.py` -- SQLiteProfiler
@@ -99,7 +99,7 @@ Mirrors `SnowflakeProfiler` (returns `TableProfile` / `ColumnProfile` from
 - JSON discovery: use `json_each()` / `json_extract()` instead of
   `LATERAL FLATTEN` / `GET_PATH`. Only attempt if SQLite was compiled with
   JSON1 (check via `SELECT json('{}')`)
-- If `_synthlayer_column_types` table exists, read original Snowflake types
+- If `_chitral_column_types` table exists, read original Snowflake types
   from there to drive type-aware profiling (numerical vs datetime vs
   categorical).
 
@@ -139,7 +139,7 @@ Make `SynthesisRequest.credentials` accept either `SnowflakeCredentials` or
 Add SQLite routes under `/api/connectors/sqlite/`:
 - `POST /test` -- verify DB file exists and is readable
 - `POST /introspect` -- list tables
-- `POST /import` -- import table schemas into SynthLayer app DB (reuse
+- `POST /import` -- import table schemas into Chitral app DB (reuse
   `SnowflakeTransformer` logic since it only needs `TableInfo` + `FieldInfo`)
 
 ### 4d. `api/synthetic.py`

@@ -4,12 +4,12 @@ import { useContextMenuStore } from '../../../stores/contextMenuStore';
 import toast from 'react-hot-toast';
 import { SynthesisConfigSection } from './SynthesisConfigSection';
 import { sanitizeSynthesisConfig } from './synthesisConfigUtils';
-import type { SynthesisConfig } from '../../../types/api';
+import type { DatasetResponse, SynthesisConfig } from '../../../types/api';
 
 interface EditMetadataModalProps {
     isOpen: boolean;
     onClose: () => void;
-    onSuccess: () => void;
+    onSuccess: (dataset: DatasetResponse | null) => void;
     focusFieldIndex?: number;
 }
 
@@ -41,11 +41,17 @@ export function EditMetadataModal({ isOpen, onClose, onSuccess, focusFieldIndex 
     });
     const [fields, setFields] = useState<FieldData[]>([]);
     const [synthesisConfig, setSynthesisConfig] = useState<SynthesisConfig>({});
+    const [initialLoading, setInitialLoading] = useState(true);
     const [loading, setLoading] = useState(false);
     const fieldRefs = useRef<(HTMLDivElement | null)[]>([]);
 
     useEffect(() => {
+        if (!isOpen) {
+            setInitialLoading(true);
+            return;
+        }
         if (isOpen && nodeId) {
+            setInitialLoading(true);
             // Capture both nodeType and nodeId when modal opens
             setCapturedNodeType(nodeType);
             setCapturedNodeId(nodeId);
@@ -88,6 +94,8 @@ export function EditMetadataModal({ isOpen, onClose, onSuccess, focusFieldIndex 
         } catch (err) {
             console.error('Error fetching data:', err);
             toast.error('Failed to load current data');
+        } finally {
+            setInitialLoading(false);
         }
     };
 
@@ -145,9 +153,12 @@ export function EditMetadataModal({ isOpen, onClose, onSuccess, focusFieldIndex 
             });
 
             if (!res.ok) throw new Error('Failed to update');
+            const updated = capturedNodeType === 'dataset'
+                ? await res.json() as DatasetResponse
+                : null;
 
             toast.success(`${capturedNodeType === 'dataset' ? 'Dataset' : 'Metric'} updated successfully`);
-            onSuccess();
+            onSuccess(updated);
             onClose();
         } catch (err) {
             console.error('Error updating:', err);
@@ -208,6 +219,16 @@ export function EditMetadataModal({ isOpen, onClose, onSuccess, focusFieldIndex 
 
                 {/* Form */}
                 <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto">
+                    {initialLoading && (
+                        <p
+                            role="status"
+                            data-testid="edit-metadata-loading"
+                            className="px-6 pt-6 text-sm text-zinc-400"
+                        >
+                            Loading current metadata…
+                        </p>
+                    )}
+                    <fieldset disabled={initialLoading} className="contents">
                     <div className="p-6 space-y-6">
                         {/* Table Information Section */}
                         <div>
@@ -404,6 +425,7 @@ export function EditMetadataModal({ isOpen, onClose, onSuccess, focusFieldIndex 
                             {loading ? 'Saving...' : 'Save Changes'}
                         </button>
                     </div>
+                    </fieldset>
                 </form>
             </div>
         </div>
