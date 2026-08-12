@@ -54,7 +54,7 @@ def resolve_mysql_schema(schema_name: str, database: str) -> str:
 
 
 def map_mysql_type(data_type: str, column_type: str | None = None) -> str:
-    """Map MySQL information_schema types to SynthLayer canonical types."""
+    """Map MySQL information_schema types to Chitral canonical types."""
     col_type = (column_type or "").lower()
     if col_type == "tinyint(1)" or col_type.startswith("tinyint(1)"):
         return "BOOLEAN"

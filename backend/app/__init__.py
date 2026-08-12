@@ -1,5 +1,5 @@
 """
-SynthLayer Backend Application
+Chitral Backend Application
 OSI-compliant semantic layer with hybrid SQLite + GitHub storage
 """
 

@@ -65,7 +65,7 @@ def migrate_relationships_only(yaml_file: str = "spec.yaml"):
         print(f"   🔗 Relationships created: {relationships_created}")
         print(f"   ⏭️  Relationships skipped: {relationships_skipped}")
         print(f"   📊 Total relationships: {relationships_created + relationships_skipped}")
-        print(f"\n💡 Database file: synthlayer.db")
+        print(f"\n💡 Database file: chitral.db")
         
     except Exception as e:
         db.rollback()

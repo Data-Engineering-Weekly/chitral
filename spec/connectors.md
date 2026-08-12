@@ -1,4 +1,4 @@
-# SynthLayer – Snowflake Connector Spec
+# Chitral – Snowflake Connector Spec
 
 **Phase:** 2  
 **Feature:** Snowflake Database Connector  
@@ -8,24 +8,24 @@
 
 ## Overview
 
-Allow users to connect SynthLayer to a Snowflake account and import real tables (as Datasets) directly onto the canvas. Relationships between datasets are **inferred by analysing historical query logs** (JOIN patterns in `QUERY_HISTORY`), not from foreign-key constraints — because Snowflake does not enforce FK constraints at query time.
+Allow users to connect Chitral to a Snowflake account and import real tables (as Datasets) directly onto the canvas. Relationships between datasets are **inferred by analysing historical query logs** (JOIN patterns in `QUERY_HISTORY`), not from foreign-key constraints — because Snowflake does not enforce FK constraints at query time.
 
 The relationship inference pipeline is designed as a **pluggable abstraction** (`BaseRelationshipInferrer`) so the same approach can be applied to BigQuery, Databricks, and other warehouses in future phases.
 
 Users then layer semantic enrichment (descriptions, AI synonyms, owner) on top of the imported schema.
 
-This is a **read-only integration**. SynthLayer never writes back to Snowflake.
+This is a **read-only integration**. Chitral never writes back to Snowflake.
 
 ### User Story
 
-> As a data engineer, I want to connect my Snowflake account to SynthLayer so that I can see my actual tables and relationships on the canvas — without manually typing every column.
+> As a data engineer, I want to connect my Snowflake account to Chitral so that I can see my actual tables and relationships on the canvas — without manually typing every column.
 
 ### Success Criteria
 
 - [ ] User can enter Snowflake credentials and get a "Connected ✓" confirmation
 - [ ] User can browse databases → schemas → tables in a tree view
 - [ ] User can select one or more tables and import them as Dataset nodes
-- [ ] Imported datasets include all columns with correct types mapped to SynthLayer types
+- [ ] Imported datasets include all columns with correct types mapped to Chitral types
 - [ ] Relationships between imported datasets are inferred from query log JOIN patterns
 - [ ] Relationship inference confidence score is stored alongside each inferred edge
 - [ ] No credentials are persisted to disk or the database
@@ -46,7 +46,7 @@ backend/
     │       ├── __init__.py
     │       ├── client.py                       [NEW] SnowflakeConnector (schema introspection)
     │       ├── inferrer.py                     [NEW] SnowflakeRelationshipInferrer (query log analysis)
-    │       └── transformer.py                  [NEW] Raw schema + inferred edges → SynthLayer models
+    │       └── transformer.py                  [NEW] Raw schema + inferred edges → Chitral models
     ├── api/
     │   ├── __init__.py                         [EXISTING]
     │   ├── datasets.py                         [EXISTING]
@@ -373,7 +373,7 @@ def extract_joins(sql: str) -> list[tuple[str, str, str, str]]:
 
 ### 4. `app/connectors/snowflake/transformer.py` — Type Mapping + Model Builder
 
-Converts raw `TableInfo`/`FieldInfo` objects and `InferredRelationship` objects into SynthLayer Pydantic models ready for `crud.create_dataset()` and `crud.create_relationship()`.
+Converts raw `TableInfo`/`FieldInfo` objects and `InferredRelationship` objects into Chitral Pydantic models ready for `crud.create_dataset()` and `crud.create_relationship()`.
 
 Imports use the clean Option B paths:
 ```python
@@ -383,7 +383,7 @@ from app.schemas import DatasetCreate, RelationshipCreate
 
 **Type mapping table:**
 
-| Snowflake Type | SynthLayer Type |
+| Snowflake Type | Chitral Type |
 |----------------|---------------|
 | `NUMBER`, `INT`, `INTEGER`, `BIGINT` | `INTEGER` |
 | `FLOAT`, `DOUBLE`, `REAL` | `FLOAT` |
@@ -598,7 +598,7 @@ interface UseSnowflakeIntrospect {
 |-------------|--------|
 | No credential persistence | Credentials exist only in React component state and the HTTP request body. They are never written to SQLite, localStorage, or any log. |
 | HTTPS only in production | Backend must enforce HTTPS when `ENV=production` |
-| Read-only Snowflake role | Document that users should create a dedicated read-only Snowflake role for SynthLayer (include example SQL in README) |
+| Read-only Snowflake role | Document that users should create a dedicated read-only Snowflake role for Chitral (include example SQL in README) |
 | No write-back | The connector and inferrer only ever read from `INFORMATION_SCHEMA` and `QUERY_HISTORY` — never execute arbitrary SQL or mutate Snowflake data |
 | Connection cleanup | All Snowflake connections must be closed in `finally` blocks |
 | Query log access optional | If the user's role lacks `SNOWFLAKE.ACCOUNT_USAGE` access, `infer_relationships` is skipped gracefully with a warning — import still succeeds |
@@ -606,18 +606,18 @@ interface UseSnowflakeIntrospect {
 
 **Recommended Snowflake role setup (document in README):**
 ```sql
-CREATE ROLE SYNTHLAYER_READER;
-GRANT USAGE ON WAREHOUSE COMPUTE_WH TO ROLE SYNTHLAYER_READER;
-GRANT USAGE ON DATABASE ANALYTICS TO ROLE SYNTHLAYER_READER;
-GRANT USAGE ON ALL SCHEMAS IN DATABASE ANALYTICS TO ROLE SYNTHLAYER_READER;
-GRANT REFERENCES ON ALL TABLES IN DATABASE ANALYTICS TO ROLE SYNTHLAYER_READER;
+CREATE ROLE CHITRAL_READER;
+GRANT USAGE ON WAREHOUSE COMPUTE_WH TO ROLE CHITRAL_READER;
+GRANT USAGE ON DATABASE ANALYTICS TO ROLE CHITRAL_READER;
+GRANT USAGE ON ALL SCHEMAS IN DATABASE ANALYTICS TO ROLE CHITRAL_READER;
+GRANT REFERENCES ON ALL TABLES IN DATABASE ANALYTICS TO ROLE CHITRAL_READER;
 
 -- Optional: grant query log access for relationship inference
--- Requires ACCOUNTADMIN to grant to SYNTHLAYER_READER
-GRANT IMPORTED PRIVILEGES ON DATABASE SNOWFLAKE TO ROLE SYNTHLAYER_READER;
+-- Requires ACCOUNTADMIN to grant to CHITRAL_READER
+GRANT IMPORTED PRIVILEGES ON DATABASE SNOWFLAKE TO ROLE CHITRAL_READER;
 ```
 
-> **Note for README:** The `SNOWFLAKE` database grant enables `ACCOUNT_USAGE.QUERY_HISTORY` access for relationship inference. Without it, SynthLayer imports schema only — no relationships will be inferred. This is always optional and can be added later.
+> **Note for README:** The `SNOWFLAKE` database grant enables `ACCOUNT_USAGE.QUERY_HISTORY` access for relationship inference. Without it, Chitral imports schema only — no relationships will be inferred. This is always optional and can be added later.
 
 ---
 
@@ -688,7 +688,7 @@ POST /api/connectors/snowflake/import
 ### Backend Unit Tests (`tests/connectors/`)
 
 **Transformer tests** (`test_snowflake_transformer.py`)
-- [ ] All Snowflake → SynthLayer type mappings with mock `FieldInfo` objects
+- [ ] All Snowflake → Chitral type mappings with mock `FieldInfo` objects
 - [ ] Dataset type inference (`fct_` → `fact`, `dim_` → `dimension`, other → `view`)
 - [ ] `InferredRelationship` → `RelationshipCreate` with correct handle format and confidence in metadata
 

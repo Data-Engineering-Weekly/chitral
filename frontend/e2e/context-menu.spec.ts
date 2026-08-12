@@ -5,7 +5,7 @@ test.describe('Context Menu – Dataset Actions', () => {
   test('right-click opens the context menu', async ({ page }) => {
     const name = `dim_menu_${Date.now()}`;
     await page.goto('/');
-    await expect(page.getByText('SynthLayer')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Chitral')).toBeVisible({ timeout: 10_000 });
     await createDataset(page, name);
 
     await openContextMenu(page, name);
@@ -20,7 +20,7 @@ test.describe('Context Menu – Dataset Actions', () => {
   test('"View Details" shows metadata and fields table', async ({ page }) => {
     const name = `dim_details_${Date.now()}`;
     await page.goto('/');
-    await expect(page.getByText('SynthLayer')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Chitral')).toBeVisible({ timeout: 10_000 });
     await createDataset(page, name);
 
     await openContextMenu(page, name);
@@ -40,7 +40,7 @@ test.describe('Context Menu – Dataset Actions', () => {
   test('"Edit Metadata" updates dataset name', async ({ page }) => {
     const name = `dim_edit_${Date.now()}`;
     await page.goto('/');
-    await expect(page.getByText('SynthLayer')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Chitral')).toBeVisible({ timeout: 10_000 });
     await createDataset(page, name);
 
     await openContextMenu(page, name);
@@ -63,12 +63,20 @@ test.describe('Context Menu – Dataset Actions', () => {
   test('"Delete" removes the node after confirmation', async ({ page }) => {
     const name = `dim_del_${Date.now()}`;
     await page.goto('/');
-    await expect(page.getByText('SynthLayer')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Chitral')).toBeVisible({ timeout: 10_000 });
     await createDataset(page, name);
 
     await openContextMenu(page, name);
     // "Delete" is the last item in a long menu and may overflow the viewport
-    await page.getByTestId('context-menu').getByText('Delete').click({ force: true });
+    const menu = page.getByTestId('context-menu');
+    const menuBox = await menu.boundingBox();
+    const viewport = page.viewportSize();
+    expect(menuBox).not.toBeNull();
+    expect(viewport).not.toBeNull();
+    expect(menuBox!.y).toBeGreaterThanOrEqual(0);
+    expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(viewport!.height);
+    const deleteAction = page.getByTestId('context-menu').getByText('Delete');
+    await deleteAction.click();
 
     await expect(page.getByText('This action cannot be undone')).toBeVisible({ timeout: 3000 });
 

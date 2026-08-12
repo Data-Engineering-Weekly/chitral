@@ -1,4 +1,4 @@
-# SynthLayer Backend - Python Package Structure
+# Chitral Backend - Python Package Structure
 
 ## 📁 Project Structure
 
@@ -29,7 +29,7 @@ backend/
 │   ├── __init__.py
 │   └── migrate.py               # YAML to SQLite migration
 ├── run.py                       # Application entry point
-├── synthlayer.db                  # SQLite database
+├── chitral.db                  # SQLite database
 ├── spec.yaml                    # Legacy YAML file (for reference)
 ├── pyproject.toml               # UV project configuration
 └── README_STRUCTURE.md          # This file
@@ -170,7 +170,7 @@ api_prefix = settings.api_prefix
 
 Environment variables can be set in `.env` file:
 ```env
-DATABASE_URL=sqlite:///./synthlayer.db
+DATABASE_URL=sqlite:///./chitral.db
 API_PREFIX=/api
 ```
 

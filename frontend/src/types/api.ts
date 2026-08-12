@@ -120,7 +120,9 @@ export interface DatasetResponse {
     type: string;
     description: string | null;
     owner: string | null;
+    ai_instructions?: string | null;
     fields: FieldResponse[];
+    synthesis_config?: SynthesisConfig | null;
     /** Saved source this table was imported from; null for ad-hoc / legacy. */
     datasource_id?: string | null;
     datasource_name?: string | null;
@@ -195,7 +197,7 @@ export interface SynthesisRequest {
     sink_id?: string;         // optional: materialize output into this sink
     database?: string;        // required only with inline credentials
     schema_name?: string;
-    tables: TableSynthesisConfig[];   // 1–3 tables
+    tables: TableSynthesisConfig[];   // bounded by server resource admission
     preserve_relationships: boolean;
     scale: number;
     engine: SynthesisEngine;

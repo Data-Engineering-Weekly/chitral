@@ -1,15 +1,15 @@
-# SynthLayer
+# Chitral
 
-SynthLayer is a **local semantic-layer + synthetic-data** workbench: connect a database, import tables onto a canvas, design relationships, and generate privacy-preserving synthetic data from statistical profiles.
+Chitral is a **local semantic-layer + synthetic-data** workbench: connect a database, import tables onto a canvas, design relationships, and generate privacy-preserving synthetic data from statistical profiles.
 
 > **Security posture — read this first**
 >
-> SynthLayer is a **local, single-user developer tool**. There is **no authentication**.
+> Chitral is a **local, single-user developer tool**. There is **no authentication**.
 > The API trusts whoever can reach it. Do **not** expose the backend to the public
 > internet without putting it behind your own auth/gateway.
 >
 > Saved data-source credentials are **encrypted at rest** (Fernet) in
-> `backend/synthlayer.db`. List/read APIs never return passwords or raw config—
+> `backend/chitral.db`. List/read APIs never return passwords or raw config—
 > only a non-secret `config_summary`. Protect `DATASOURCE_ENCRYPTION_KEY` (or
 > `backend/.datasource_key`); anyone with both the DB file and the key can
 > decrypt. Treat the machine as a trusted workstation.
@@ -85,9 +85,9 @@ make test-db-down
 
 Default URLs (also in `.env.test.example`):
 
-- `postgresql://synthlayer:synthlayer@localhost:5433/synthlayer_test`
-- `mysql://synthlayer:synthlayer@localhost:3307/synthlayer_test`
-- `mongodb://synthlayer:synthlayer@localhost:27018/?authSource=admin`
+- `postgresql://chitral:chitral@localhost:5433/chitral_test`
+- `mysql://chitral:chitral@localhost:3307/chitral_test`
+- `mongodb://chitral:chitral@localhost:27018/?authSource=admin`
 
 Without these env vars, `make test` skips ~88 integration tests on purpose.
 

@@ -22,7 +22,7 @@ def mongodb_config() -> MongoDBConfig:
 @pytest.fixture()
 def seeded_sample_db(mongodb_config: MongoDBConfig):
     client = mongodb_config.connect()
-    db = client["synthlayer_test"]
+    db = client["chitral_test"]
     try:
         db.drop_collection("customers")
         db.drop_collection("orders")
@@ -56,7 +56,7 @@ class TestMongoDBSamplerIntegration:
     def test_sample_single_collection(self, seeded_sample_db: MongoDBConfig):
         sampler = MongoDBSampler(seeded_sample_db)
         sample = sampler.sample_table(
-            "synthlayer_test",
+            "chitral_test",
             DEFAULT_SCHEMA,
             "customers",
         )
@@ -69,7 +69,7 @@ class TestMongoDBSamplerIntegration:
     def test_sample_respects_max_rows(self, seeded_sample_db: MongoDBConfig):
         sampler = MongoDBSampler(seeded_sample_db)
         sample = sampler.sample_table(
-            "synthlayer_test",
+            "chitral_test",
             DEFAULT_SCHEMA,
             "orders",
             max_rows=3,
@@ -79,7 +79,7 @@ class TestMongoDBSamplerIntegration:
     def test_sample_multiple_collections(self, seeded_sample_db: MongoDBConfig):
         sampler = MongoDBSampler(seeded_sample_db)
         samples = sampler.sample_tables(
-            "synthlayer_test",
+            "chitral_test",
             DEFAULT_SCHEMA,
             ["customers", "orders"],
         )
@@ -92,7 +92,7 @@ class TestMongoDBSamplerIntegration:
     def test_sample_empty_collection_raises(self, mongodb_config: MongoDBConfig):
         client = mongodb_config.connect()
         try:
-            db = client["synthlayer_test"]
+            db = client["chitral_test"]
             db.drop_collection("empty_coll")
             db.create_collection("empty_coll")
         finally:
@@ -102,11 +102,11 @@ class TestMongoDBSamplerIntegration:
         try:
             with pytest.raises(ConnectorError, match="no documents"):
                 sampler.sample_table(
-                    "synthlayer_test",
+                    "chitral_test",
                     DEFAULT_SCHEMA,
                     "empty_coll",
                 )
         finally:
             client = mongodb_config.connect()
-            client["synthlayer_test"].drop_collection("empty_coll")
+            client["chitral_test"].drop_collection("empty_coll")
             client.close()

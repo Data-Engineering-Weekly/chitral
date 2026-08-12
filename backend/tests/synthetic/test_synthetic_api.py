@@ -11,7 +11,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.core.config import settings
 from app.core.jobs import JobStatus, job_store
+from app.generation.contracts import ENGINE_VERSION
 
 # ---------------------------------------------------------------------------
 # App + TestClient setup
@@ -21,7 +23,7 @@ from app.core.jobs import JobStatus, job_store
 @pytest.fixture()
 def client(isolated_client):
     """TestClient bound to a throwaway SQLite DB (see tests/conftest.py —
-    env-var-based isolation silently leaked into the real synthlayer.db)."""
+    env-var-based isolation silently leaked into the real chitral.db)."""
     return isolated_client
 
 
@@ -94,6 +96,117 @@ class TestGenerateEndpoint:
             client.post("/api/synthetic/generate", json=_generate_body())
             assert mock_exec.submit.call_count == 1
 
+    def test_enabled_spec_compiler_is_ephemeral(self, client, monkeypatch):
+        """The compatibility compiler validates metadata without persisting a spec."""
+        from sqlalchemy import func, select
+
+        from app.core import database
+        from app.models.generation_spec import GenerationSpecRecord, GenerationSpecVersion
+
+        fake_ds = MagicMock()
+        fake_ds.id = "ds-1"
+        fake_ds.name = "USERS"
+        fake_ds.fields = []
+        monkeypatch.setattr(settings, "generation_specs_enabled", True)
+
+        with (
+            patch("app.api.synthetic.crud.get_dataset", return_value=fake_ds),
+            patch("app.api.synthetic.crud.get_relationships", return_value=[]),
+            patch("app.api.synthetic._executor") as mock_exec,
+        ):
+            response = client.post("/api/synthetic/generate", json=_generate_body())
+
+        assert response.status_code == 202
+        assert mock_exec.submit.call_count == 1
+        with database.SessionLocal() as session:
+            drafts = session.scalar(select(func.count()).select_from(GenerationSpecRecord))
+            versions = session.scalar(select(func.count()).select_from(GenerationSpecVersion))
+        assert drafts == 0
+        assert versions == 0
+
+    def test_four_table_legacy_request_uses_compiled_admission(self, client):
+        datasets = []
+        tables = []
+        for index in range(4):
+            dataset = MagicMock()
+            dataset.id = f"ds-{index}"
+            dataset.name = f"table_{index}"
+            dataset.fields = []
+            datasets.append(dataset)
+            tables.append(
+                {
+                    "dataset_id": dataset.id,
+                    "table_name": dataset.name,
+                    "output_rows": 10,
+                }
+            )
+        body = _generate_body()
+        body["tables"] = tables
+
+        with (
+            patch("app.api.synthetic.crud.get_dataset", side_effect=datasets),
+            patch("app.api.synthetic.crud.get_relationships", return_value=[]),
+            patch("app.api.synthetic._executor") as mock_exec,
+        ):
+            response = client.post("/api/synthetic/generate", json=body)
+
+        assert response.status_code == 202, response.text
+        assert mock_exec.submit.call_count == 1
+
+    def test_row_admission_rejects_before_queue(self, client, monkeypatch):
+        fake_ds = MagicMock()
+        fake_ds.id = "ds-1"
+        fake_ds.name = "USERS"
+        fake_ds.fields = []
+        monkeypatch.setattr(settings, "generation_execution_max_rows", 499)
+
+        with (
+            patch("app.api.synthetic.crud.get_dataset", return_value=fake_ds),
+            patch("app.api.synthetic.crud.get_relationships", return_value=[]),
+            patch("app.api.synthetic._executor") as mock_exec,
+        ):
+            response = client.post("/api/synthetic/generate", json=_generate_body())
+
+        assert response.status_code == 422
+        assert "EXECUTION_ROW_LIMIT_EXCEEDED" in response.text
+        assert mock_exec.submit.call_count == 0
+
+    def test_concurrency_admission_returns_retryable_429(self, client, monkeypatch):
+        fake_ds = MagicMock()
+        fake_ds.id = "ds-1"
+        fake_ds.name = "USERS"
+        fake_ds.fields = []
+        monkeypatch.setattr(settings, "generation_execution_max_active_jobs", 0)
+
+        with (
+            patch("app.api.synthetic.crud.get_dataset", return_value=fake_ds),
+            patch("app.api.synthetic.crud.get_relationships", return_value=[]),
+            patch("app.api.synthetic._executor") as mock_exec,
+        ):
+            response = client.post("/api/synthetic/generate", json=_generate_body())
+
+        assert response.status_code == 429
+        assert mock_exec.submit.call_count == 0
+
+    def test_destination_allowlist_fails_closed(self, client, monkeypatch):
+        fake_ds = MagicMock()
+        fake_ds.id = "ds-1"
+        fake_ds.name = "USERS"
+        fake_ds.fields = []
+        body = _generate_body()
+        body["sink_id"] = "unregistered-sink"
+        monkeypatch.setattr(settings, "generation_destination_allowlist_enforced", True)
+        monkeypatch.setattr(settings, "generation_allowed_sink_ids", [])
+
+        with (
+            patch("app.api.synthetic.crud.get_dataset", return_value=fake_ds),
+            patch("app.api.synthetic.crud.get_relationships", return_value=[]),
+        ):
+            response = client.post("/api/synthetic/generate", json=body)
+
+        assert response.status_code == 422
+        assert "allowlist" in response.text
+
 
 # ---------------------------------------------------------------------------
 # GET /api/synthetic/jobs/{job_id}
@@ -130,12 +243,14 @@ class TestJobStatusEndpoint:
             progress_message="Generating 10,000 rows for orders…",
             progress_step="generating",
             engine="profile",
+            engine_version=ENGINE_VERSION,
             seed=12345,
         )
         resp = client.get(f"/api/synthetic/jobs/{job.id}")
         data = resp.json()
         assert data["progress_step"] == "generating"
         assert data["engine"] == "profile"
+        assert data["engine_version"] == ENGINE_VERSION
         assert data["seed"] == 12345
 
     def test_progress_step_defaults_null(self, client):
@@ -165,6 +280,29 @@ class TestJobStatusEndpoint:
         data = resp.json()
         assert data["status"] == JobStatus.FAILED
         assert "Synthesis failed" in data["error"]
+
+    def test_durable_trace_and_aggregate_metrics_are_privacy_safe(self, client):
+        job = job_store.create()
+        job_store.update(job.id, status=JobStatus.RUNNING, progress_step="profiling")
+        job_store.update(job.id, progress_step="generating")
+
+        trace = client.get(f"/api/synthetic/jobs/{job.id}/events")
+        assert trace.status_code == 200
+        events = trace.json()
+        assert [item["event_type"] for item in events] == [
+            "created",
+            "state_transition",
+            "stage_transition",
+        ]
+        assert events[-1]["elapsed_since_prior_ms"] >= 0
+        assert "progress_message" not in events[-1]
+
+        metrics = client.get("/api/synthetic/operations/metrics")
+        assert metrics.status_code == 200
+        payload = metrics.json()
+        assert payload["statuses"]["running"] >= 1
+        assert payload["active_stages"]["generating"] >= 1
+        assert payload["events"] >= 3
 
 
 # ---------------------------------------------------------------------------
@@ -234,9 +372,9 @@ class TestEngineValidation:
 
 
 class TestRequestValidation:
-    def test_more_than_three_tables_rejected(self, client):
+    def test_emergency_table_cap_rejects_unbounded_requests(self, client):
         body = _generate_body()
-        body["tables"] = [{"dataset_id": f"ds-{i}", "table_name": f"t{i}"} for i in range(4)]
+        body["tables"] = [{"dataset_id": f"ds-{i}", "table_name": f"t{i}"} for i in range(51)]
         resp = client.post("/api/synthetic/generate", json=body)
         assert resp.status_code == 422
 

@@ -1,0 +1,48 @@
+# Isolated Iceberg REST + S3-compatible fixture. Never point these settings at
+# a production catalog, bucket, namespace, or credential.
+services:
+  iceberg-s3:
+    image: minio/minio@sha256:064117214caceaa8d8a90ef7caa58f2b2aeb316b5156afe9ee8da5b4d83e12c8
+    command: ["server", "/data", "--console-address", ":9001"]
+    ports:
+      - "19000:9000"
+    environment:
+      MINIO_ROOT_USER: chitral_test
+      MINIO_ROOT_PASSWORD: chitral_test_secret
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    tmpfs:
+      - /data
+
+  iceberg-s3-init:
+    image: minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
+    depends_on:
+      iceberg-s3:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        mc alias set test http://iceberg-s3:9000 chitral_test chitral_test_secret &&
+        mc mb --ignore-existing test/chitral-iceberg-test &&
+        mc anonymous set none test/chitral-iceberg-test
+
+  iceberg-rest:
+    image: apache/iceberg-rest-fixture@sha256:db8de90b5b7693d4ac334c336f91d9bbe320d7b19f4f514d26de84cdfbcbfe8d
+    depends_on:
+      iceberg-s3-init:
+        condition: service_completed_successfully
+    ports:
+      - "18181:8181"
+    environment:
+      AWS_ACCESS_KEY_ID: chitral_test
+      AWS_SECRET_ACCESS_KEY: chitral_test_secret
+      AWS_REGION: us-east-1
+      CATALOG_WAREHOUSE: s3://chitral-iceberg-test/warehouse
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://iceberg-s3:9000
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"

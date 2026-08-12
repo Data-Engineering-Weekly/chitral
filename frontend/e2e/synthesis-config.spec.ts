@@ -4,7 +4,7 @@ import { createDataset, openContextMenu } from './helpers';
 test.describe('Synthesis Config – ordering rules', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
-    await expect(page.getByText('SynthLayer')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Chitral')).toBeVisible({ timeout: 10_000 });
   });
 
   test('add an ordering rule, save, reopen — persisted', async ({ page }) => {

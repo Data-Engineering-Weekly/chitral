@@ -34,7 +34,7 @@ class InformationSchemaFkInferrer(BaseRelationshipInferrer, ABC):
     ) -> list[InferredRelationship]:
         """Return FK relationships where both child and parent are in ``table_names``.
 
-        SynthLayer convention: source = parent (referenced), target = child (FK).
+        Chitral convention: source = parent (referenced), target = child (FK).
         ``lookback_days`` is ignored (kept for ``BaseRelationshipInferrer`` compatibility).
 
         Args:

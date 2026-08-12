@@ -14,8 +14,6 @@ import {
     type TableSynthesisConfig,
 } from '../types/api';
 
-const MAX_TABLES = 3;
-
 interface DatasetInfo {
     id: string;
     name: string;
@@ -30,6 +28,8 @@ interface SynthesisPanelProps {
     onOpenConnectSource?: () => void;
     /** Bump when the canvas is cleared (New Canvas) to drop stale table picks. */
     selectionResetKey?: number;
+    /** Server-advertised emergency execution cap. */
+    maxTables?: number;
 }
 
 type PanelStep = 'configure' | 'running' | 'done';
@@ -55,7 +55,7 @@ function pruneIdMap<T>(prev: Map<string, T>, liveIds: Set<string>): Map<string, 
 }
 
 export function SynthesisPanel({
-    isOpen, onClose, onOpenConnectSource, selectionResetKey = 0,
+    isOpen, onClose, onOpenConnectSource, selectionResetKey = 0, maxTables = 3,
 }: SynthesisPanelProps) {
     const [step, setStep] = useState<PanelStep>('configure');
 
@@ -68,7 +68,7 @@ export function SynthesisPanel({
     // Tables that actually exist in the picked source (null = unknown)
     const [sourceTables, setSourceTables] = useState<Set<string> | null>(null);
 
-    // Table selection (1–3 tables, deliberate picks)
+    // Table selection is bounded by server-advertised resource admission.
     const [tableSearch, setTableSearch] = useState('');
     const [selectedDatasetIds, setSelectedDatasetIds] = useState<Set<string>>(new Set());
     const [outputRows, setOutputRows] = useState<Map<string, string>>(new Map());
@@ -190,7 +190,7 @@ export function SynthesisPanel({
                 // any stale IDs that haven't been pruned yet this tick.
                 const liveIds = new Set(datasets.map(d => d.id));
                 const liveSelected = [...next].filter(sid => liveIds.has(sid)).length;
-                if (liveSelected < MAX_TABLES) next.add(id);
+                if (liveSelected < maxTables) next.add(id);
             }
             return next;
         });
@@ -228,7 +228,7 @@ export function SynthesisPanel({
 
     const handleGenerate = async () => {
         const selected = datasets.filter(d => selectedDatasetIds.has(d.id));
-        if (selected.length === 0 || selected.length > MAX_TABLES || !selectedSourceId) return;
+        if (selected.length === 0 || selected.length > maxTables || !selectedSourceId) return;
 
         const tables: TableSynthesisConfig[] = selected.map(d => {
             const cfg: TableSynthesisConfig = {
@@ -287,14 +287,14 @@ export function SynthesisPanel({
     const filteredDatasets = datasets.filter(
         d => d.name.toLowerCase().includes(tableSearch.trim().toLowerCase()),
     );
-    const atCap = selectedCount >= MAX_TABLES;
+    const atCap = selectedCount >= maxTables;
     // selected canvas tables that don't exist in the picked source
     const missingFromSource = sourceTables === null
         ? []
         : selectedDatasets.filter(d => !sourceTables.has(d.name)).map(d => d.name);
     const canGenerate = !!selectedSourceId
         && selectedCount >= 1
-        && selectedCount <= MAX_TABLES
+        && selectedCount <= maxTables
         && missingFromSource.length === 0;
     const datasetNamesById = new Map(datasets.map(d => [d.id, d.name]));
 
@@ -381,7 +381,7 @@ export function SynthesisPanel({
                                 )}
                             </div>
 
-                            {/* 2 — Tables (1–3) */}
+                            {/* 2 — Tables (bounded by server resource policy) */}
                             <div>
                                 <div className="flex items-center justify-between mb-2">
                                     <label className="text-xs font-medium text-zinc-400">
@@ -391,7 +391,7 @@ export function SynthesisPanel({
                                         data-testid="table-counter"
                                         className={`text-xs tabular-nums ${atCap ? 'text-purple-300' : 'text-zinc-500'}`}
                                     >
-                                        {selectedCount}/{MAX_TABLES} selected
+                                        {selectedCount}/{maxTables} selected
                                     </span>
                                 </div>
                                 <div className="relative mb-2">
@@ -430,7 +430,7 @@ export function SynthesisPanel({
                                                             type="checkbox"
                                                             checked={isSelected}
                                                             disabled={isDisabled}
-                                                            title={isDisabled ? `Maximum ${MAX_TABLES} tables per job` : undefined}
+                                                            title={isDisabled ? `Maximum ${maxTables} tables per job` : undefined}
                                                             onChange={() => toggleDataset(ds.id)}
                                                             className="w-3.5 h-3.5 rounded border-zinc-600 bg-zinc-800 accent-purple-500 cursor-pointer disabled:cursor-not-allowed"
                                                         />

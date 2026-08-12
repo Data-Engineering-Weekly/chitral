@@ -1,7 +1,7 @@
 [project]
 name = "backend"
 version = "0.1.0"
-description = "SynthLayer Semantic Layer API"
+description = "Chitral Semantic Layer API"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -13,10 +13,14 @@ dependencies = [
     "pydantic>=2.12.5",
     "pydantic-settings>=2.12.0",
     "pymongo>=4.17.0",
+    "pyarrow>=15",
+    "pyiceberg[pyarrow,rest-sigv4]>=0.11.1,<0.12",
     "pyyaml>=6.0.3",
+    "requests>=2.32",
     "sqlalchemy>=2.0.46",
     "sqlglot>=29.0.1",
     "uvicorn>=0.40.0",
+    "alembic>=1.19.1",
 ]
 
 [project.optional-dependencies]
@@ -38,6 +42,8 @@ dev-dependencies = [
     "httpx>=0.27",
     "duckdb>=1.5.3",
     "ruff>=0.9",
+    "mypy>=2.3.0",
+    "hypothesis>=6.151.9",
 ]
 
 [tool.ruff]
@@ -74,10 +80,42 @@ ignore = [
 [tool.ruff.lint.isort]
 known-first-party = ["app", "tests"]
 
+[tool.mypy]
+python_version = "3.12"
+explicit_package_bases = true
+ignore_missing_imports = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_return_any = true
+warn_unused_ignores = true
+show_error_codes = true
+pretty = true
+
+[[tool.mypy.overrides]]
+module = ["app.*", "tests.*"]
+ignore_errors = true
+
+[[tool.mypy.overrides]]
+module = [
+    "app.generation.contracts",
+    "app.generation.specs.*",
+    "app.generation.temporal.*",
+    "app.generation.journey.*",
+    "app.generation.output.*",
+    "app.generation.outputs.*",
+]
+ignore_errors = false
+disallow_untyped_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_return_any = true
+warn_unused_ignores = true
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 asyncio_mode = "auto"
 markers = [
     "slow: long-running tests (large-scale generation, golden e2e)",
+    "benchmark: repeatable performance/resource evidence using synthetic fixtures",
     "integration: requires external services (Postgres, MySQL, MongoDB)",
 ]

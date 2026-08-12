@@ -118,7 +118,7 @@ def migrate_yaml_to_sqlite(yaml_file: str = "spec.yaml"):
         print(f"   📦 Datasets: {datasets_created}")
         print(f"   📊 Metrics: {metrics_created}")
         print(f"   🔗 Relationships: {relationships_created}")
-        print(f"\n💡 Database file: synthlayer.db")
+        print(f"\n💡 Database file: chitral.db")
         
     except Exception as e:
         db.rollback()

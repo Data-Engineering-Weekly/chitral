@@ -15,7 +15,7 @@ import {
   type Connection
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Search, X } from 'lucide-react';
+import { Route, Search, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 import { DatasetNode } from './components/nodes/DatasetNode';
@@ -37,6 +37,11 @@ import { SynthesisPanel } from './components/SynthesisPanel';
 import { RelationshipDialog, type ColumnPair } from './components/RelationshipDialog';
 import { RelationshipDetailsDialog } from './components/RelationshipDetailsDialog';
 import { RelationshipEdge } from './components/edges/RelationshipEdge';
+import { JourneyEdge } from './components/edges/JourneyEdge';
+import { GenerationWorkspace } from './components/generation/GenerationWorkspace';
+import { useGenerationCapabilities } from './hooks/useGenerationCapabilities';
+import { datasetIdsForView, journeyEdges } from './lib/generationSpec';
+import type { CanvasView, GenerationSpecification } from './types/generation';
 import {
   SOURCE_FILTER_ALL,
   applyEdgeVisibility,
@@ -54,6 +59,7 @@ const nodeTypes = {
 
 const edgeTypes = {
   relationship: RelationshipEdge,
+  journey: JourneyEdge,
 } as const;
 
 const defaultEdgeOptions = {
@@ -72,6 +78,9 @@ function Flow() {
   const [isDatasetModalOpen, setIsDatasetModalOpen] = React.useState(false);
   const [isConnectorSidebarOpen, setIsConnectorSidebarOpen] = React.useState(false);
   const [isSynthesisPanelOpen, setIsSynthesisPanelOpen] = React.useState(false);
+  const [isGenerationWorkspaceOpen, setIsGenerationWorkspaceOpen] = React.useState(false);
+  const [canvasView, setCanvasView] = React.useState<CanvasView>('relational');
+  const [generationSpecification, setGenerationSpecification] = React.useState<GenerationSpecification | null>(null);
   const [isNewCanvasDialogOpen, setIsNewCanvasDialogOpen] = React.useState(false);
   const [isClearingCanvas, setIsClearingCanvas] = React.useState(false);
   const [synthesisSelectionResetKey, setSynthesisSelectionResetKey] = React.useState(0);
@@ -82,6 +91,7 @@ function Flow() {
   const [selectedEdge, setSelectedEdge] = React.useState<Edge | null>(null);
   const { onLayout } = useLayout(setNodes);
   const { fitView } = useReactFlow();
+  const { capabilities } = useGenerationCapabilities();
   const {
     handleAction,
     isViewDetailsOpen,
@@ -335,6 +345,10 @@ function Flow() {
 
   const onEdgeClick = React.useCallback(
     (_event: React.MouseEvent, edge: Edge) => {
+      if (edge.type === 'journey') {
+        setIsGenerationWorkspaceOpen(true);
+        return;
+      }
       setSelectedEdge(edge);
     },
     []
@@ -386,13 +400,45 @@ function Flow() {
     setTimeout(() => fitView({ duration: 300 }), 100);
   }, [setNodes, setEdges, searchQuery, fitView]);
 
+  const journeyDatasetIds = React.useMemo(
+    () => datasetIdsForView(generationSpecification, canvasView),
+    [generationSpecification, canvasView],
+  );
+  const eventNamesByDataset = React.useMemo(() => {
+    const result = new Map<string, string[]>();
+    for (const event of generationSpecification?.event_definitions ?? []) {
+      result.set(event.dataset_id, [...(result.get(event.dataset_id) ?? []), event.name]);
+    }
+    return result;
+  }, [generationSpecification]);
+  const displayNodes = React.useMemo(() => nodes.map((node) => ({
+    ...node,
+    hidden: Boolean(node.hidden) || (journeyDatasetIds !== null && !journeyDatasetIds.has(node.id)),
+    data: node.type === 'dataset' ? {
+      ...node.data,
+      journeyEvents: canvasView === 'relational' ? [] : eventNamesByDataset.get(node.id) ?? [],
+    } : node.data,
+  })), [canvasView, eventNamesByDataset, journeyDatasetIds, nodes]);
+  const displayEdges = React.useMemo(() => {
+    const relational = canvasView === 'journey' ? [] : edges;
+    const journeys = canvasView === 'relational' ? [] : journeyEdges(generationSpecification).map((edge) => ({
+      ...edge,
+      markerEnd: { type: MarkerType.ArrowClosed, color: '#c084fc' },
+    }));
+    const visible = new Set(displayNodes.filter((node) => !node.hidden).map((node) => node.id));
+    return [...relational, ...journeys].map((edge) => ({
+      ...edge,
+      hidden: !visible.has(edge.source) || !visible.has(edge.target),
+    }));
+  }, [canvasView, displayNodes, edges, generationSpecification]);
+
   return (
     <div data-testid="canvas-root" className="w-screen h-screen bg-zinc-950 relative">
       <ReactFlow
-        nodes={nodes}
-        edges={edges}
+        nodes={displayNodes}
+        edges={displayEdges}
         onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
+        onEdgesChange={canvasView === 'relational' ? onEdgesChange : undefined}
         onConnect={onConnect}
         onEdgeClick={onEdgeClick}
         nodeTypes={nodeTypes}
@@ -408,12 +454,20 @@ function Flow() {
 
       {/* Logo - Top Left */}
       <div className="absolute top-6 left-6 z-10 flex flex-col items-start pointer-events-none">
-        <h1 className="text-2xl font-bold bg-gradient-to-r from-blue-400 to-purple-400 bg-clip-text text-transparent">SynthLayer</h1>
+        <h1 className="text-2xl font-bold bg-gradient-to-r from-blue-400 to-purple-400 bg-clip-text text-transparent">Chitral</h1>
         <p className="text-xs text-zinc-500 font-mono tracking-widest uppercase">Schema Designer</p>
       </div>
 
       {/* Breadcrumb Navigation */}
       <Breadcrumb />
+
+      {generationSpecification && (
+        <div className="absolute left-6 top-24 z-10 flex rounded-lg border border-white/10 bg-zinc-900/90 p-1" role="group" aria-label="Canvas view">
+          {(['relational', 'journey', 'combined'] as CanvasView[]).map((view) => (
+            <button key={view} onClick={() => setCanvasView(view)} aria-pressed={canvasView === view} className={`rounded-md px-3 py-1.5 text-xs capitalize ${canvasView === view ? 'bg-purple-500 text-white' : 'text-zinc-400 hover:text-white'}`}>{view}</button>
+          ))}
+        </div>
+      )}
 
       {/* Search + source filter - Top Right */}
       <div className="absolute top-6 right-6 z-10 w-80 space-y-2">
@@ -428,6 +482,7 @@ function Flow() {
           />
           {searchQuery && (
             <button
+              aria-label="Clear search"
               onClick={clearSearch}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 transition-colors"
             >
@@ -482,6 +537,12 @@ function Flow() {
         <button onClick={() => setIsSynthesisPanelOpen(true)} className="px-4 py-2 text-xs font-medium text-purple-400 hover:bg-purple-500/10 rounded-full transition-all flex items-center gap-1.5">
           Synthesize
         </button>
+        {capabilities.generation.generation_specs && <>
+          <div className="w-px bg-white/10 my-1" />
+          <button data-testid="journey-workspace-button" onClick={() => setIsGenerationWorkspaceOpen(true)} className="flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium text-fuchsia-300 transition-all hover:bg-fuchsia-500/10">
+            <Route size={13} /> Journey
+          </button>
+        </>}
       </div>
 
       <NewCanvasDialog
@@ -511,12 +572,28 @@ function Flow() {
       {/* Synthesis Panel */}
       <SynthesisPanel
         isOpen={isSynthesisPanelOpen}
+        maxTables={capabilities.generation.execution_max_tables}
         onClose={() => setIsSynthesisPanelOpen(false)}
         selectionResetKey={synthesisSelectionResetKey}
         onOpenConnectSource={() => {
           setIsSynthesisPanelOpen(false);
           setIsConnectorSidebarOpen(true);
         }}
+      />
+
+      <GenerationWorkspace
+        isOpen={isGenerationWorkspaceOpen}
+        onClose={() => setIsGenerationWorkspaceOpen(false)}
+        capabilities={capabilities}
+        datasets={nodes.filter((node) => node.type === 'dataset').map((node) => ({
+          id: node.id,
+          name: String(node.data.label ?? node.id),
+          fields: ((node.data.columns as { name: string; type: string; isKey?: boolean }[] | undefined) ?? []).map((field) => ({ name: field.name, dataType: field.type, primaryKey: Boolean(field.isKey) })),
+        }))}
+        relationships={edges.map((edge) => ({ id: edge.id, source_id: edge.source, target_id: edge.target }))}
+        canvasView={canvasView}
+        onCanvasViewChange={setCanvasView}
+        onSpecificationChange={setGenerationSpecification}
       />
 
       {/* Relationship Configuration Dialog */}

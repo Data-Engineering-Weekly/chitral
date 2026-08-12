@@ -4,10 +4,11 @@ SHELL := /bin/bash
 NVM_NODE_BIN := $(HOME)/.nvm/versions/node/$(shell ls $(HOME)/.nvm/versions/node 2>/dev/null | sort -V | tail -1)/bin
 export PATH := $(NVM_NODE_BIN):$(PATH)
 
-.PHONY: help install backend-install frontend-install test lint lint-backend build ci
+.PHONY: help install backend-install frontend-install test test-frontend lint lint-backend typecheck-backend build ci
 .PHONY: test-db-up test-db-down test-db-logs test-postgres test-postgres-profiler test-postgres-api test-postgres-sampler
 .PHONY: test-mysql test-mysql-profiler test-mysql-api test-mysql-sampler
 .PHONY: test-mongodb test-mongodb-profiler test-mongodb-api test-mongodb-sampler
+.PHONY: test-iceberg-up test-iceberg-down test-iceberg-logs test-iceberg
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*##"}; {printf "  %-20s %s\n", $$1, $$2}'
@@ -27,8 +28,14 @@ install: backend-install frontend-install ## Install all dependencies
 test: ## Run backend tests
 	cd backend && uv run pytest -v
 
+test-frontend: ## Run frontend unit tests
+	cd frontend && npm run test:unit
+
 lint-backend: ## Lint the backend (ruff)
 	cd backend && uv run ruff check app tests && uv run ruff format --check app tests
+
+typecheck-backend: ## Type-check backend contracts and typed generation modules
+	cd backend && uv run mypy app tests
 
 lint: lint-backend ## Lint backend and frontend
 	cd frontend && npm run lint
@@ -41,9 +48,9 @@ test\:e2e: ## Run browser E2E tests (Playwright)
 
 # -- Connector integration test databases (Docker) --
 
-TEST_POSTGRES_URL ?= postgresql://synthlayer:synthlayer@localhost:5433/synthlayer_test
-TEST_MYSQL_URL ?= mysql://synthlayer:synthlayer@localhost:3307/synthlayer_test
-TEST_MONGODB_URL ?= mongodb://synthlayer:synthlayer@localhost:27018/?authSource=admin
+TEST_POSTGRES_URL ?= postgresql://chitral:chitral@localhost:5433/chitral_test
+TEST_MYSQL_URL ?= mysql://chitral:chitral@localhost:3307/chitral_test
+TEST_MONGODB_URL ?= mongodb://chitral:chitral@localhost:27018/?authSource=admin
 
 test-db-up: ## Start Postgres + MySQL + MongoDB test containers
 	docker compose -f docker-compose.test.yml up -d --wait
@@ -90,6 +97,20 @@ test-mongodb-api: test-db-up ## Run MongoDB API route integration tests
 test-mongodb-sampler: test-db-up ## Run MongoDB sampler integration tests
 	cd backend && TEST_MONGODB_URL="$(TEST_MONGODB_URL)" uv run pytest tests/connectors/test_mongodb_sampler.py -v -m integration
 
+# -- Iceberg REST + S3 integration fixture --
+
+test-iceberg-up: ## Start the isolated Iceberg REST + S3-compatible fixture
+	docker compose -p chitral-iceberg-test -f docker-compose.iceberg-test.yml up -d --wait --pull never
+
+test-iceberg-down: ## Stop and remove the isolated Iceberg fixture
+	docker compose -p chitral-iceberg-test -f docker-compose.iceberg-test.yml down -v
+
+test-iceberg-logs: ## Tail the isolated Iceberg fixture logs
+	docker compose -p chitral-iceberg-test -f docker-compose.iceberg-test.yml logs -f
+
+test-iceberg: test-iceberg-up ## Run Iceberg REST/S3 integration tests
+	cd backend && AWS_ACCESS_KEY_ID=chitral_test AWS_SECRET_ACCESS_KEY=chitral_test_secret AWS_REGION=us-east-1 TEST_ICEBERG_REST_URI=http://127.0.0.1:18181 TEST_ICEBERG_S3_ENDPOINT=http://127.0.0.1:19000 uv run pytest tests/generation/output/test_iceberg_integration.py -v -m integration
+
 # -- CI target (clean install + all checks) --
 
-ci: install test lint build ## Run full CI pipeline
+ci: install test test-frontend lint typecheck-backend build ## Run full CI pipeline

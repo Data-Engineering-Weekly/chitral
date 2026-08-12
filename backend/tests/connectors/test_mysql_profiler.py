@@ -28,7 +28,7 @@ def mysql_config(mysql_url: str | None) -> MySQLConfig:
         port=parsed.port or 3306,
         user=parsed.username or "root",
         password=parsed.password or "",
-        database=(parsed.path or "/synthlayer_test").lstrip("/"),
+        database=(parsed.path or "/chitral_test").lstrip("/"),
     )
 
 

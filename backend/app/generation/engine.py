@@ -40,6 +40,7 @@ from app.generation.rng import derive_rng
 if TYPE_CHECKING:
     from app.connectors.snowflake.profiler import RelationshipProfile, TableProfile
     from app.connectors.snowflake.sampler import TableSample
+    from app.generation.temporal.direct import DirectTemporalStage
     from app.models import Dataset, Relationship
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,7 @@ class ProfileSynthesizer(BaseSynthesizer):
         seed: int | None = None,
         row_targets: dict[str, int] | None = None,
         conditioned_profiles: list[Any] | None = None,
+        temporal_stage: DirectTemporalStage | None = None,
     ) -> None:
         self._datasets = datasets
         self._relationships = relationships
@@ -82,6 +84,7 @@ class ProfileSynthesizer(BaseSynthesizer):
         self._llm_generator = llm_generator
         self._llm_json_columns = {(t.upper(), c.upper()) for t, c in (llm_json_columns or set())}
         self._seed = seed if seed is not None else 0
+        self._temporal_stage = temporal_stage
         self._row_targets = row_targets or {}
         self._json_few_shot: dict[str, dict[str, list[dict]]] = {}
 
@@ -153,6 +156,8 @@ class ProfileSynthesizer(BaseSynthesizer):
         # join columns that dropped null rows: (TABLE, COL) -> original row
         # indices of the kept values (None when nothing was dropped)
         self._retained_keep_idx: dict[tuple[str, str], np.ndarray | None] = {}
+        if self._temporal_stage is not None:
+            self._retain_aligned.update(self._temporal_stage.required_aligned_columns)
 
     # ------------------------------------------------------------------
     # BaseSynthesizer lifecycle
@@ -169,6 +174,21 @@ class ProfileSynthesizer(BaseSynthesizer):
             if hasattr(s, "data"):
                 del s.data
         del samples
+
+    def configure_temporal_stage(self, stage: DirectTemporalStage) -> None:
+        """Attach the direct temporal fast path before generation begins."""
+        if self._retained_arrays or self._retained_aligned:
+            raise RuntimeError("temporal stage must be configured before generation")
+        self._temporal_stage = stage
+        self._retain_aligned.update(stage.required_aligned_columns)
+
+    @property
+    def temporal_retained_bytes(self) -> int:
+        """Current direct-temporal anchor state retained by the engine."""
+        return sum(
+            values.nbytes + (mask.nbytes if mask is not None else 0)
+            for values, mask in self._retained_aligned.values()
+        )
 
     def generate(self, scale: float = 1.0) -> SynthesisResult:
         """In-memory generation: returns pandas DataFrames."""
@@ -492,6 +512,17 @@ class ProfileSynthesizer(BaseSynthesizer):
                     arrays[child_col] = vals[row_idx]
                     masks[child_col] = pmask[row_idx] if pmask is not None else None
 
+            if self._temporal_stage is not None:
+                self._temporal_stage.process_batch(
+                    table,
+                    arrays,
+                    masks,
+                    fk_indices,
+                    batch_start=offset,
+                    retained_aligned=self._retained_aligned,
+                    retained_keep_idx=self._retained_keep_idx,
+                )
+
             # Intra-table ordering rules (lower <= higher), enforced by
             # swapping out-of-order pairs — after co-match copies so the
             # final values are constrained, before observe/emit.
@@ -547,8 +578,13 @@ class ProfileSynthesizer(BaseSynthesizer):
                             np.arange(bn, dtype=np.int64) + offset,
                         )
                 if base in aligned_parts:
+                    retained_values = (
+                        self._temporal_stage.prepare_retained(table, base, values)
+                        if self._temporal_stage is not None
+                        else values
+                    )
                     aligned_parts[base].append(
-                        (values, mask.copy() if mask is not None else None),
+                        (retained_values, mask.copy() if mask is not None else None),
                     )
             sink(table, pa.RecordBatch.from_arrays(pa_arrays, names=names))
 

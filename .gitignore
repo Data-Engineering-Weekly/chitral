@@ -139,9 +139,6 @@ dmypy.json
 # Cython debug symbols
 cython_debug/
 
-# UV (Python package manager)
-uv.lock
-
 # ===========================
 # Node.js / Frontend
 # ===========================
@@ -270,9 +267,11 @@ temp/
 .env.*.local
 
 # Backend specific
-backend/synthlayer.db
+backend/chitral.db
 backend/spec.yaml.bak
 backend/.datasource_key
+backend/.e2e-datasource.key
+backend/.e2e-chitral.db*
 
 # Frontend specific
 frontend/.next/

@@ -5,6 +5,7 @@ Re-exported via app/schemas/__init__.py.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Discriminator, Field, Tag, model_validator
@@ -13,7 +14,7 @@ from pydantic import BaseModel, Discriminator, Field, Tag, model_validator
 class TableSynthesisConfig(BaseModel):
     """Per-table configuration for a synthesis job."""
 
-    dataset_id: str  # SynthLayer Dataset UUID
+    dataset_id: str  # Chitral Dataset UUID
     table_name: str  # table name
     output_rows: int | None = Field(
         default=None, ge=1
@@ -61,8 +62,8 @@ class SynthesisRequest(BaseModel):
     sink_id: str | None = None
     database: str = ""  # required only with inline credentials
     schema_name: str = ""
-    # Max 3 tables per job (product decision: small, deliberate selections)
-    tables: list[TableSynthesisConfig] = Field(..., min_length=1, max_length=3)
+    # Endpoint-specific admission is enforced after compilation and profiling.
+    tables: list[TableSynthesisConfig] = Field(..., min_length=1, max_length=50)
     preserve_relationships: bool = True
     # scale multiplies FULL TABLE row counts (output_rows per table overrides)
     scale: float = Field(default=1.0, gt=0, le=10.0)
@@ -105,8 +106,46 @@ class SynthesisStatusResponse(BaseModel):
     download_url: str | None = None  # available when done
     error: str | None = None  # available when failed
     engine: str | None = None  # "profile"
+    engine_version: str | None = None  # sanitized engine compatibility version
     seed: int | None = None  # effective seed (reproducibility)
     sink_name: str | None = None  # set when the job writes to a sink
+    spec_id: str | None = None
+    spec_version: int | None = None
+    publication_status: str = "unpublished"
+    quality_results: list[dict[str, object]] = Field(default_factory=list)
+    revision: int = 1
+    stage_attempt: int = 0
+    deadline_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class SynthesisCancelResponse(BaseModel):
+    """Cancellation acknowledgement for a pending or running job."""
+
+    job_id: str
+    status: str
+    cancellation_requested: bool
+
+
+class ExecutionEventResponse(BaseModel):
+    """One privacy-safe state/stage transition in a durable execution trace."""
+
+    sequence: int
+    event_type: str
+    from_status: str | None
+    to_status: str
+    stage: str | None
+    stage_attempt: int
+    occurred_at: datetime
+    elapsed_since_prior_ms: int | None = None
+
+
+class ExecutionMetricsResponse(BaseModel):
+    """Aggregate operational counters with bounded dimensions."""
+
+    statuses: dict[str, int]
+    active_stages: dict[str, int]
+    events: int
 
 
 # Deferred import: SnowflakeCredentials and SQLiteCredentials are defined in

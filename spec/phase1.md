@@ -1,8 +1,8 @@
-# SynthLayer – Phase 1 Specification
+# Chitral – Phase 1 Specification
 
 ## Overview
 
-**SynthLayer** is a visual semantic layer designer. It lets data teams define and manage datasets, fields, relationships, and metrics as a graph — then exports that graph as a portable, OSI-compliant YAML spec.
+**Chitral** is a visual semantic layer designer. It lets data teams define and manage datasets, fields, relationships, and metrics as a graph — then exports that graph as a portable, OSI-compliant YAML spec.
 
 Phase 1 delivers the foundational canvas UI and a persisted REST backend. No auth, no multi-tenancy, no collaboration — single-user local tool.
 

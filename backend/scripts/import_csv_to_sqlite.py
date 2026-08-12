@@ -11,7 +11,7 @@ The script:
   1. Reads every CSV in --csv-dir whose name does NOT match --schema-pattern
      and loads it as a table (filename minus .csv = table name).
   2. If --schema-pattern is given, reads matching CSVs and stores the original
-     Snowflake column types in a _synthlayer_column_types metadata table.
+     Snowflake column types in a _chitral_column_types metadata table.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ import pandas as pd
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
 
-_META_TABLE = "_synthlayer_column_types"
+_META_TABLE = "_chitral_column_types"
 
 
 def _create_meta_table(conn: sqlite3.Connection) -> None:

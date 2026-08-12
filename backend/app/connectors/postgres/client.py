@@ -50,7 +50,7 @@ _PG_TYPE_MAP: dict[str, str] = {
 
 
 def map_postgres_type(data_type: str, udt_name: str | None = None) -> str:
-    """Map PostgreSQL information_schema types to SynthLayer canonical types."""
+    """Map PostgreSQL information_schema types to Chitral canonical types."""
     raw = (data_type or "").strip()
     upper = raw.upper()
     if upper == "USER-DEFINED" and udt_name:
@@ -355,4 +355,3 @@ class PostgresConnector(BaseConnector):
             (schema, table, schema, table),
         )
         return {row[0] for row in rows}
-

@@ -35,7 +35,7 @@ def base_dir(configured: str | None = None) -> Path:
     """
     if configured:
         return Path(configured)
-    return Path(tempfile.gettempdir()) / "synthlayer-jobs"
+    return Path(tempfile.gettempdir()) / "chitral-jobs"
 
 
 class ParquetArtifactWriter:

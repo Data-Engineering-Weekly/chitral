@@ -15,9 +15,9 @@ PG_CREDS = {
     "connector_type": "postgres",
     "host": "localhost",
     "port": 5433,
-    "user": "synthlayer",
-    "password": "synthlayer",
-    "database": "synthlayer_test",
+    "user": "chitral",
+    "password": "chitral",
+    "database": "chitral_test",
     "sslmode": "disable",
 }
 
@@ -25,9 +25,9 @@ MY_CREDS = {
     "connector_type": "mysql",
     "host": "localhost",
     "port": 3307,
-    "user": "synthlayer",
-    "password": "synthlayer",
-    "database": "synthlayer_test",
+    "user": "chitral",
+    "password": "chitral",
+    "database": "chitral_test",
     "ssl": False,
 }
 
@@ -35,10 +35,10 @@ MONGO_CREDS = {
     "connector_type": "mongodb",
     "uri": os.environ.get(
         "TEST_MONGODB_URL",
-        "mongodb://synthlayer:synthlayer@localhost:27018/?authSource=admin",
+        "mongodb://chitral:chitral@localhost:27018/?authSource=admin",
     ),
 }
-MONGO_DATABASE = "synthlayer_test"
+MONGO_DATABASE = "chitral_test"
 MONGO_SCHEMA = "default"
 
 

@@ -3,7 +3,7 @@ ProfileSynthesizer → statistical + integrity assertions.
 
 Uses DuckDB's tpch extension to generate TPC-H at sf=0.01 (1.5k customers,
 15k orders, ~60k lineitems), loads customer/orders/lineitem into a temp
-SQLite database with the _synthlayer_column_types metadata table (the same
+SQLite database with the _chitral_column_types metadata table (the same
 shape import_csv_to_sqlite.py produces), then runs the full profile-driven
 pipeline: ConnectorProfileProvider → ProfileSynthesizer.
 """
@@ -81,7 +81,7 @@ def tpch_sqlite(tmp_path_factory) -> str:
     db_path = str(tmp_path_factory.mktemp("tpch") / "tpch.db")
     lite = sqlite3.connect(db_path)
     lite.execute(
-        "CREATE TABLE _synthlayer_column_types (table_name TEXT, column_name TEXT, data_type TEXT)",
+        "CREATE TABLE _chitral_column_types (table_name TEXT, column_name TEXT, data_type TEXT)",
     )
     for table, spec in _TABLES.items():
         col_list = ", ".join(spec["cols"])
@@ -106,7 +106,7 @@ def tpch_sqlite(tmp_path_factory) -> str:
             rows,
         )
         lite.executemany(
-            "INSERT INTO _synthlayer_column_types VALUES (?, ?, ?)",
+            "INSERT INTO _chitral_column_types VALUES (?, ?, ?)",
             [(table, c, t) for c, t in spec["types"].items()],
         )
     lite.commit()

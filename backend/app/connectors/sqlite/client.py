@@ -2,9 +2,9 @@
 SQLiteConnector — generic read-only schema introspection for SQLite databases.
 
 Works with any SQLite database. When the database was populated by
-import_csv_to_sqlite.py, the optional _synthlayer_column_types metadata table
+import_csv_to_sqlite.py, the optional _chitral_column_types metadata table
 provides original Snowflake data types; otherwise SQLite type affinities are
-mapped to SynthLayer canonical types.
+mapped to Chitral canonical types.
 
 TEXT columns that contain valid JSON are auto-detected and reported as VARIANT.
 """
@@ -22,7 +22,7 @@ from app.connectors.base import BaseConnector, ConnectorError, FieldInfo, TableI
 
 logger = logging.getLogger(__name__)
 
-_META_TABLE = "_synthlayer_column_types"
+_META_TABLE = "_chitral_column_types"
 
 _SQLITE_TYPE_MAP: dict[str, str] = {
     "INTEGER": "INTEGER",
@@ -40,7 +40,7 @@ _SQLITE_TYPE_MAP: dict[str, str] = {
 
 
 def _map_sqlite_type(raw: str) -> str:
-    """Map a SQLite type affinity to a SynthLayer canonical type."""
+    """Map a SQLite type affinity to a Chitral canonical type."""
     upper = raw.strip().upper().split("(")[0].strip()
     return _SQLITE_TYPE_MAP.get(upper, "VARCHAR")
 

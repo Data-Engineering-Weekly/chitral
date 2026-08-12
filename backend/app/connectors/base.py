@@ -289,7 +289,7 @@ class ProfileProvider(ABC):
 
     The generation engine consumes profiles exclusively through this
     interface. The default implementation (:class:`ConnectorProfileProvider`)
-    runs SynthLayer's aggregate SQL profilers, but an organization with an
+    runs Chitral's aggregate SQL profilers, but an organization with an
     existing profiling/metadata system (data catalog, dbt artifacts,
     observability store, …) can implement this interface and return
     ``TableProfile`` / ``RelationshipProfile`` objects built from statistics

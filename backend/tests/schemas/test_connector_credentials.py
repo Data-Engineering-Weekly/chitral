@@ -103,7 +103,7 @@ class TestDataSourceCreate:
             name="mongo-local",
             connector_type="mongodb",
             config={"uri": "mongodb://localhost:27017"},
-            database="synthlayer_test",
+            database="chitral_test",
             schema_name="default",
         )
         assert body.config["connector_type"] == "mongodb"
@@ -144,7 +144,7 @@ class TestSynthesisRequestDiscriminator:
             credentials=MongoDBCredentials(
                 uri="mongodb://localhost:27017",
             ),
-            database="synthlayer_test",
+            database="chitral_test",
             schema_name="default",
             tables=[TableSynthesisConfig(dataset_id="ds-1", table_name="users")],
         )
@@ -182,7 +182,7 @@ class TestImportRequests:
     def test_mongodb_import_request(self):
         req = MongoDBImportRequest(
             credentials=MongoDBCredentials(uri="mongodb://localhost:27017"),
-            database="synthlayer_test",
+            database="chitral_test",
             tables=["users", "orders"],
         )
         assert req.schema_name == "default"

@@ -1,7 +1,7 @@
 """
-SnowflakeTransformer — converts raw Snowflake schema data into SynthLayer models.
+SnowflakeTransformer — converts raw Snowflake schema data into Chitral models.
 
-Type mapping (Snowflake → SynthLayer canonical):
+Type mapping (Snowflake → Chitral canonical):
   NUMBER / INT / INTEGER / BIGINT  → INTEGER
   FLOAT / DOUBLE / REAL            → FLOAT
   NUMBER(p, s>0)                   → DECIMAL(p,s)
@@ -49,7 +49,7 @@ _BINARY_TYPES = {"BINARY", "VARBINARY"}
 
 
 def _map_type(raw: str) -> str:
-    """Map a raw Snowflake data type string to a SynthLayer canonical type."""
+    """Map a raw Snowflake data type string to a Chitral canonical type."""
     upper = raw.strip().upper()
 
     # DECIMAL: NUMBER(p, s) where s > 0
@@ -81,7 +81,7 @@ def _map_type(raw: str) -> str:
 
 
 def _infer_dataset_type(table_name: str) -> str:
-    """Infer SynthLayer dataset type from common naming conventions."""
+    """Infer Chitral dataset type from common naming conventions."""
     lower = table_name.lower()
     if lower.startswith("fct_"):
         return "fact"
@@ -123,7 +123,7 @@ def _infer_cardinality(
 
 class SnowflakeTransformer:
     """
-    Stateless transformer: raw Snowflake objects → SynthLayer Pydantic schemas.
+    Stateless transformer: raw Snowflake objects → Chitral Pydantic schemas.
     """
 
     @staticmethod

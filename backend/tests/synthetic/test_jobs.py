@@ -20,10 +20,7 @@ from app.core.jobs import JobStatus, JobStore
 @pytest.fixture()
 def store():
     """Fresh JobStore for each test (avoids TTL thread interference)."""
-    s = JobStore.__new__(JobStore)
-    s._jobs = {}
-    s._lock = threading.Lock()
-    return s
+    return JobStore(start_cleanup_thread=False)
 
 
 # ---------------------------------------------------------------------------
